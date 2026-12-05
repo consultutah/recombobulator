@@ -135,14 +135,14 @@ function platformHint(dir: string, tree: TreeFile[]): Platform {
 
 interface DesiredEntry {
   key: string; kind: string; className: string | null; name: string | null; flavor: string | null; signature: string | null;
-  startLine: number | null; endLine: number | null; doc: string | null; code: string | null; members: string[] | null; hash: string;
+  startLine: number | null; endLine: number | null; doc: string | null; code: string | null; members: string[] | null; refs: string[] | null; hash: string;
   purpose: { text: string; source: string; model: string | null };
 }
 
 function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: FileFacts, tip: string, stats: RepoIndexStats): void {
   const now = nowIso();
   const desired: DesiredEntry[] = [];
-  desired.push({ key: entryKey(repoUri, 'file', f.path, null, null), kind: 'file', className: null, name: null, flavor: lang, signature: null, startLine: 1, endLine: null, doc: facts.doc, code: null, members: null, hash: f.blobSha, purpose: filePurpose(f.path, facts) });
+  desired.push({ key: entryKey(repoUri, 'file', f.path, null, null), kind: 'file', className: null, name: null, flavor: lang, signature: null, startLine: 1, endLine: null, doc: facts.doc, code: null, members: null, refs: null, hash: f.blobSha, purpose: filePurpose(f.path, facts) });
   if (isParsed(lang)) {
     const seen = new Map<string, number>();
     for (const s of facts.symbols) {
@@ -150,16 +150,16 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
       const n = (seen.get(key) ?? 0) + 1;
       seen.set(key, n);
       if (n > 1) key = `${key}#${n}`; // overloads / extensions of the same type in one file
-      desired.push({ key, kind: s.kind, className: s.className, name: s.name, flavor: s.flavor, signature: s.signature, startLine: s.startLine, endLine: s.endLine, doc: s.doc, code: s.code, members: s.kind === 'class' ? s.members : null, hash: sha1(`${s.signature}\n${s.code}\n${s.members.join(',')}`), purpose: symbolPurpose(s) });
+      desired.push({ key, kind: s.kind, className: s.className, name: s.name, flavor: s.flavor, signature: s.signature, startLine: s.startLine, endLine: s.endLine, doc: s.doc, code: s.code, members: s.kind === 'class' ? s.members : null, refs: s.kind === 'class' ? [...new Set([...s.typeRefs, ...s.bases])] : null, hash: sha1(`${s.signature}\n${s.code}\n${s.members.join(',')}`), purpose: symbolPurpose(s) });
     }
   }
   const existing = new Map(all(db, 'SELECT key, content_hash FROM entries WHERE repo_uri = ? AND file_path = ?', repoUri, f.path).map((r) => [String(r.key), String(r.content_hash)]));
-  const upsert = db.prepare(`INSERT INTO entries(key, indexed_at, repo_uri, file_path, class_name, symbol_name, kind, flavor, language, signature, start_line, end_line, doc, code, members, content_hash, purpose, purpose_source, purpose_model, purpose_hash, commit_sha)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  const upsert = db.prepare(`INSERT INTO entries(key, indexed_at, repo_uri, file_path, class_name, symbol_name, kind, flavor, language, signature, start_line, end_line, doc, code, members, refs, content_hash, purpose, purpose_source, purpose_model, purpose_hash, commit_sha)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(key) DO UPDATE SET
       indexed_at = CASE WHEN entries.content_hash = excluded.content_hash THEN entries.indexed_at ELSE excluded.indexed_at END,
       flavor = excluded.flavor, language = excluded.language, signature = excluded.signature, start_line = excluded.start_line, end_line = excluded.end_line,
-      doc = excluded.doc, code = excluded.code, members = excluded.members, commit_sha = excluded.commit_sha,
+      doc = excluded.doc, code = excluded.code, members = excluded.members, refs = excluded.refs, commit_sha = excluded.commit_sha,
       purpose        = CASE WHEN entries.content_hash = excluded.content_hash AND entries.purpose_source = 'llm' THEN entries.purpose        ELSE excluded.purpose END,
       purpose_model  = CASE WHEN entries.content_hash = excluded.content_hash AND entries.purpose_source = 'llm' THEN entries.purpose_model  ELSE excluded.purpose_model END,
       purpose_hash   = CASE WHEN entries.content_hash = excluded.content_hash AND entries.purpose_source = 'llm' THEN entries.purpose_hash   ELSE excluded.purpose_hash END,
@@ -171,7 +171,7 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
     else if (old === d.hash) stats.entriesUnchanged++;
     else stats.entriesChanged++;
     existing.delete(d.key);
-    upsert.run(d.key, now, repoUri, f.path, d.className, d.name, d.kind, d.flavor, lang, d.signature, d.startLine, d.endLine, d.doc, d.code, d.members ? JSON.stringify(d.members) : null, d.hash, d.purpose.text, d.purpose.source, d.purpose.model, d.hash, tip);
+    upsert.run(d.key, now, repoUri, f.path, d.className, d.name, d.kind, d.flavor, lang, d.signature, d.startLine, d.endLine, d.doc, d.code, d.members ? JSON.stringify(d.members) : null, d.refs ? JSON.stringify(d.refs) : null, d.hash, d.purpose.text, d.purpose.source, d.purpose.model, d.hash, tip);
   }
   const del = db.prepare('DELETE FROM entries WHERE key = ?');
   for (const k of existing.keys()) { del.run(k); stats.entriesRemoved++; }

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS entries (
   doc            TEXT,
   code           TEXT,                       -- truncated snippet; full source via git
   members        TEXT,                       -- JSON array (classes)
+  refs           TEXT,                       -- JSON array: referenced domain types + bases (classes)
   content_hash   TEXT NOT NULL,
   purpose        TEXT,
   purpose_source TEXT CHECK (purpose_source IN ('llm','docstring','heuristic','github')),

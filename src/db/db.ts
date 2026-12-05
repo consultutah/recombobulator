@@ -11,7 +11,7 @@ export function openDb(file: string = DB_PATH, opts: { readOnly?: boolean } = {}
   if (!opts.readOnly) fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file, { readOnly: opts.readOnly ?? false });
   db.exec('PRAGMA busy_timeout = 5000;');
-  if (!opts.readOnly) db.exec(SCHEMA);
+  if (!opts.readOnly) { db.exec(SCHEMA); migrate(db); }
   else db.exec('PRAGMA foreign_keys = ON;');
   return db;
 }
@@ -43,4 +43,13 @@ export function startRun(db: DB, command: string): number {
 }
 export function finishRun(db: DB, id: number, status: 'ok' | 'failed', stats: unknown): void {
   db.prepare('UPDATE runs SET finished_at = ?, status = ?, stats = ? WHERE id = ?').run(nowIso(), status, JSON.stringify(stats), id);
+}
+
+/** Additive column migrations for DBs created by older versions (CREATE TABLE IF NOT EXISTS won't add columns). */
+const ADDED_COLUMNS: Array<[table: string, column: string, decl: string]> = [['entries', 'refs', 'TEXT']];
+function migrate(db: DB): void {
+  for (const [table, column, decl] of ADDED_COLUMNS) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
 }
