@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS files (
   blob_sha   TEXT NOT NULL,
   language   TEXT,
   bytes      INTEGER,
-  parsed     INTEGER NOT NULL,               -- 0 when skipped (binary/too big/unsupported)
+  parsed     INTEGER NOT NULL,               -- 1 parsed, 0 file row only, -1 parse failed (retried every run)
   dom_toggles TEXT,                           -- JSON DomToggle[] for cross-file joins
   routes     TEXT,                            -- JSON route map
   PRIMARY KEY (repo_uri, path)

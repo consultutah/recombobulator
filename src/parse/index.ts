@@ -86,7 +86,9 @@ const vue: Handler = async (path, text, ctx) => {
 function regexSymbols(lang: string, text: string, classRe: RegExp, fnRe: RegExp, memberRe: RegExp): FileFacts {
   const f = emptyFacts(lang);
   const lines = text.split('\n');
-  let cls: SymbolFact | null = lang === 'gdscript' ? null : null;
+  let cls: SymbolFact | null = null;
+  let clsIndent = -1;
+  let clsFileLevel = false; // GDScript `class_name X` declares the file's own class: top-level funcs belong to it
   const docAbove = (i: number) => {
     const out: string[] = [];
     for (let j = i - 1; j >= 0 && /^\s*#/.test(lines[j]!); j--) out.unshift(lines[j]!);
@@ -95,7 +97,9 @@ function regexSymbols(lang: string, text: string, classRe: RegExp, fnRe: RegExp,
   lines.forEach((l, i) => {
     const c = l.match(classRe);
     if (c) {
-      cls = { kind: 'class', className: c[1]!, name: null, flavor: 'class', signature: l.trim(), startLine: i + 1, endLine: i + 1, doc: docAbove(i), code: snippet(lines.slice(i, i + 40).join('\n')), members: [], typeRefs: [], bases: c[2] ? [c[2]] : [] };
+      clsIndent = l.search(/\S/);
+      clsFileLevel = /^class_name\b/.test(l);
+      cls = { kind: 'class', className: (c[1] ?? c[3])!, name: null, flavor: 'class', signature: l.trim(), startLine: i + 1, endLine: i + 1, doc: docAbove(i), code: snippet(lines.slice(i, i + 40).join('\n')), members: [], typeRefs: [], bases: c[2] ? [c[2]] : [] };
       f.symbols.push(cls);
       return;
     }
@@ -106,7 +110,7 @@ function regexSymbols(lang: string, text: string, classRe: RegExp, fnRe: RegExp,
       const body = [l];
       const indent = l.search(/\S/);
       for (let j = i + 1; j < lines.length && (lines[j]!.trim() === '' || lines[j]!.search(/\S/) > indent); j++) body.push(lines[j]!);
-      const owner: SymbolFact | null = cls;
+      const owner: SymbolFact | null = cls && (clsFileLevel || indent > clsIndent) ? cls : null;
       f.symbols.push({ kind: owner ? 'method' : 'function', className: owner ? (owner as SymbolFact).className : null, name: fn[1]!, flavor: 'def', signature: signatureOf(l), startLine: i + 1, endLine: i + body.length, doc: docAbove(i), code: snippet(body.join('\n')), members: [], typeRefs: [], bases: [] });
     }
   });
@@ -116,11 +120,12 @@ function regexSymbols(lang: string, text: string, classRe: RegExp, fnRe: RegExp,
 const ruby: Handler = async (_p, text) => regexSymbols('ruby', text, /^\s*(?:class|module)\s+([A-Z][\w:]*)(?:\s*<\s*([\w:]+))?/, /^\s*def\s+(?:self\.)?([\w?!=]+)/, /^\s*attr_(?:accessor|reader|writer)\s+:(\w+)/);
 const gdscript: Handler = async (path, text) => {
   const f = regexSymbols('gdscript', text, /^class_name\s+(\w+)(?:\s+extends\s+(\w+))?|^class\s+(\w+)/, /^\s*(?:static\s+)?func\s+(\w+)/, /^(?:@export\s+)?var\s+(\w+)/);
-  if (!f.symbols.some((s) => s.kind === 'class')) {
+  if (!/^class_name\s/m.test(text)) {
     const name = path.split('/').pop()!.replace(/\.gd$/, '');
     const members = [...text.matchAll(/^(?:@\w+\s+)*var\s+(\w+)/gm)].map((m) => m[1]!);
     f.symbols.unshift({ kind: 'class', className: name, name: null, flavor: 'script', signature: text.match(/^extends\s+\w+/m)?.[0] ?? name, startLine: 1, endLine: text.split('\n').length, doc: null, code: snippet(text), members, typeRefs: [], bases: [] });
     for (const s of f.symbols) if (s.kind === 'function') { s.kind = 'method'; s.className = name; }
+    // inner `class X:` blocks keep their own methods
   }
   return f;
 };

@@ -46,7 +46,8 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
   const prev = (get(db, 'SELECT indexed_sha FROM repos WHERE uri = ?', repo.uri)?.indexed_sha as string | null) ?? null;
 
   const stats: RepoIndexStats = { repo: repo.uri, mode: 'full', from: prev, to: tip, candidates: 0, filesParsed: 0, filesUnchanged: 0, filesDeleted: 0, filesFailed: 0, entriesAdded: 0, entriesChanged: 0, entriesUnchanged: 0, entriesRemoved: 0, screens: 0, fields: 0, ms: 0, changedFiles: [] };
-  if (prev === tip && !opts.full) {
+  const failedBefore = all(db, 'SELECT path FROM files WHERE repo_uri = ? AND parsed = -1', repo.uri).map((r) => String(r.path));
+  if (prev === tip && !opts.full && !failedBefore.length) {
     stats.mode = 'noop';
     stats.ms = Date.now() - t0;
     return stats;
@@ -54,13 +55,14 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
 
   const tree = lsTree(dir, tip);
   const byPath = new Map(tree.map((f) => [f.path, f]));
-  const known = new Map(all(db, 'SELECT path, blob_sha FROM files WHERE repo_uri = ?', repo.uri).map((r) => [String(r.path), String(r.blob_sha)]));
+  // path -> blob sha of what is indexed; failed parses (parsed = -1) are never "known", so they are retried every run.
+  const known = new Map(all(db, 'SELECT path, blob_sha, parsed FROM files WHERE repo_uri = ?', repo.uri).map((r) => [String(r.path), Number(r.parsed) === -1 ? 'failed' : String(r.blob_sha)]));
   let candidates: string[];
   let deleted: string[];
   if (prev && !opts.full && commitExists(dir, prev)) {
     stats.mode = 'incremental';
     const changes = diffNames(dir, prev, tip);
-    candidates = changes.filter((c) => c.status !== 'D').map((c) => c.path);
+    candidates = [...new Set([...changes.filter((c) => c.status !== 'D').map((c) => c.path), ...failedBefore])];
     deleted = changes.filter((c) => c.status === 'D').map((c) => c.path);
   } else {
     candidates = tree.map((f) => f.path);
@@ -95,6 +97,8 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
       } catch (e) {
         stats.filesFailed++;
         log(`  ! ${f.path}: ${(e as Error).message.slice(0, 160)}`);
+        db.prepare(`INSERT INTO files(repo_uri, path, blob_sha, language, bytes, parsed) VALUES (?,?,?,?,?,-1)
+          ON CONFLICT(repo_uri, path) DO UPDATE SET blob_sha = excluded.blob_sha, parsed = -1`).run(repo.uri, f.path, f.blobSha, lang, f.size);
         continue;
       }
       tx(db, () => replaceFile(db, repo.uri, f, lang, facts, tip, stats));

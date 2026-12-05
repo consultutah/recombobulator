@@ -3,7 +3,7 @@
 // on the element or any ancestor become conditions. Script-side toggles are in domToggles().
 import type Parser from 'web-tree-sitter';
 import type { ConditionEffect, ConditionFact, DomToggle, FieldFact, Platform, ScreenFact } from '../domain.ts';
-import { parserFor } from '../parse/treesitter.ts';
+import { parserFor, resetParser } from '../parse/treesitter.ts';
 import { cond, negate } from '../parse/util.ts';
 
 type Node = Parser.SyntaxNode;
@@ -82,9 +82,27 @@ function templateRegions(text: string): Array<{ start: number; end: number; expr
   return out;
 }
 
+const HTML_TAGS = new Set('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output p param picture pre progress q rp rt ruby s samp script section select slot small source span strong style sub summary sup table tbody td template textarea tfoot th thead time title tr track u ul var video wbr'.split(' '));
+
+/**
+ * tree-sitter-wasms' HTML scanner calls a missing runtime import whenever it meets a tag name outside the
+ * HTML spec (SVG children like <path/>, custom elements like <my-widget>, Vue components) and crashes with
+ * "reading 'apply'". Rename those tags to "div" padded to the same length, so offsets, line numbers,
+ * attributes and nesting are unchanged. Conditions on custom elements (v-if on <my-panel>) still apply.
+ */
+export function neutralizeTags(html: string): string {
+  return html.replace(/<(\/?)([A-Za-z][\w:.-]*)/g, (m, slash: string, name: string) =>
+    HTML_TAGS.has(name.toLowerCase()) ? m : `<${slash}${name.length >= 3 ? 'div' + ' '.repeat(name.length - 3) : 'i' + ' '.repeat(name.length - 1)}`);
+}
+
+function parseHtmlSafely(parser: Parser, html: string): Parser.Tree | null {
+  try { return parser.parse(neutralizeTags(html)); } catch { resetParser('html'); return null; }
+}
+
 export async function extractHtmlScreens(filePath: string, html: string, framework: string, platform: Platform, offsetLine = 0): Promise<{ screen: ScreenFact | null; inlineScripts: Array<{ text: string; line: number }> }> {
   const parser = await parserFor('html');
-  const tree = parser.parse(html);
+  const tree = parseHtmlSafely(parser, html);
+  if (!tree) throw new Error('html parse failed after tag neutralization');
   const fields: FieldFact[] = [];
   const labels = new Map<string, string>();
   const scripts: Array<{ text: string; line: number }> = [];

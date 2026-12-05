@@ -77,6 +77,13 @@ export async function parserFor(grammar: string): Promise<Parser> {
   return p;
 }
 
+/** A parse that throws leaves the wasm parser unusable; drop it so the next call gets a fresh one. */
+export function resetParser(grammar: string): void {
+  const p = parsers.get(grammar);
+  parsers.delete(grammar);
+  try { p?.delete(); } catch { /* already broken */ }
+}
+
 function nameOf(n: Node): string | null {
   const f = n.childForFieldName('name');
   if (f) return f.text;
@@ -144,7 +151,7 @@ export async function parseTree(lang: string, text: string): Promise<TsTree> {
   const spec = LANGS[lang];
   if (!spec) throw new Error(`no tree-sitter spec for ${lang}`);
   const p = await parserFor(spec.grammar);
-  return { tree: p.parse(text), lang };
+  try { return { tree: p.parse(text), lang }; } catch (e) { resetParser(spec.grammar); throw e; }
 }
 
 export function extractSymbols(t: TsTree): FileFacts {
