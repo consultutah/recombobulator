@@ -159,7 +159,7 @@ export function extractSymbols(t: TsTree): FileFacts {
     if (classFlavor && (!spec.isClass || spec.isClass(n))) {
       const name = nameOf(n);
       if (name) {
-        const flavor = classFlavor === 'auto' ? (n.child(0)?.type ?? 'class') : classFlavor;
+        const flavor = classFlavor === 'auto' ? (n.children.find((c) => ['class', 'struct', 'enum', 'extension', 'actor'].includes(c.type))?.type ?? 'class') : classFlavor;
         const memberNodes: Node[] = [];
         const collect = (x: Node, depth: number) => {
           for (const c of x.namedChildren) {
