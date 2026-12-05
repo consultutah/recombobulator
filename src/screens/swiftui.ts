@@ -46,7 +46,9 @@ function inElse(ifNode: Node, inner: Node): boolean {
 
 function fieldFor(call: Node, control: string, screenRoot: Node): FieldFact {
   const args = argsText(call);
-  const label = args.match(/^\s*"((?:\\.|[^"])*)"/)?.[1] ?? call.text.match(/(?:Text|Label)\("((?:\\.|[^"])*)"/)?.[1] ?? null;
+  const text = call.text;
+  const label = args.match(/^\s*"((?:\\.|[^"])*)"/)?.[1] ?? text.match(/(?:Text|Label)\(\s*"((?:\\.|[^"])*)"/)?.[1] ?? text.match(/systemName:\s*"([^"]+)"/)?.[1]?.concat(' icon') ?? null;
+  const action = args.match(/action:\s*([\w.]+)/)?.[1] ?? text.match(/\{\s*(?:[\w]+\.)*(\w+)\(/)?.[1] ?? null;
   const binding = args.match(/\$([\w.]+)/)?.[1] ?? null;
   const conditions: ConditionFact[] = [];
   // chained modifiers: call_expression(navigation_expression(call, .mod), call_suffix(args))
@@ -67,7 +69,7 @@ function fieldFor(call: Node, control: string, screenRoot: Node): FieldFact {
     }
     if (p.type === 'switch_entry') conditions.push(cond('shown', p.text.split(':')[0]!.trim(), 'switch'));
   }
-  return { name: binding ?? label ?? control, label, control, binding, line: call.startPosition.row + 1, domId: null, conditions };
+  return { name: binding ?? label ?? (action ? `${control}:${action}` : control), label, control, binding, line: call.startPosition.row + 1, domId: null, conditions };
 }
 
 export function extractSwiftUIScreens(t: TsTree): ScreenFact[] {

@@ -19,12 +19,13 @@ export interface RepoInfo {
 export interface TreeFile { path: string; blobSha: string; size: number }
 export interface DiffChange { status: 'A' | 'M' | 'D'; path: string }
 
-function run(cmd: string, args: string[], opts: { cwd?: string; input?: string | Buffer } = {}): Buffer {
+function run(cmd: string, args: string[], opts: { cwd?: string; input?: string | Buffer; noLazyFetch?: boolean } = {}): Buffer {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd,
     input: opts.input,
     maxBuffer: 1024 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    // In a partial clone, blobs over the filter are absent; never fetch them one by one.
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(opts.noLazyFetch ? { GIT_NO_LAZY_FETCH: '1' } : {}) },
   });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed (${r.status}): ${r.stderr.toString().trim()}`);
@@ -117,16 +118,24 @@ export function fetchBranch(dir: string, branch: string): string {
 
 export const resolveRev = (dir: string, rev: string): string => git(dir, 'rev-parse', `${rev}^{commit}`);
 
+/** Files at a commit with sizes. Blobs missing from the partial clone (over the size filter) get size Infinity. */
 export function lsTree(dir: string, sha: string): TreeFile[] {
-  const out = run('git', ['ls-tree', '-r', '-l', '-z', sha], { cwd: dir }).toString();
+  const out = run('git', ['ls-tree', '-r', '-z', sha], { cwd: dir }).toString();
   const files: TreeFile[] = [];
   for (const rec of out.split('\0')) {
     if (!rec) continue;
     const tab = rec.indexOf('\t');
-    const [, type, blobSha, size] = rec.slice(0, tab).split(/\s+/) as [string, string, string, string];
+    const [, type, blobSha] = rec.slice(0, tab).split(/\s+/) as [string, string, string];
     if (type !== 'blob') continue;
-    files.push({ path: rec.slice(tab + 1), blobSha, size: size === '-' ? 0 : Number(size) });
+    files.push({ path: rec.slice(tab + 1), blobSha, size: Infinity });
   }
+  const sizes = run('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: dir, input: [...new Set(files.map((f) => f.blobSha))].join('\n') + '\n', noLazyFetch: true }).toString();
+  const bySha = new Map<string, number>();
+  for (const line of sizes.split('\n')) {
+    const [s1, n] = line.split(' ');
+    if (s1 && n && n !== 'missing') bySha.set(s1, Number(n));
+  }
+  for (const f of files) f.size = bySha.get(f.blobSha) ?? Infinity;
   return files;
 }
 
@@ -145,7 +154,7 @@ export function diffNames(dir: string, from: string, to: string): DiffChange[] {
 export function readBlobs(dir: string, shas: string[]): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   if (!shas.length) return out;
-  const buf = run('git', ['cat-file', '--batch'], { cwd: dir, input: shas.join('\n') + '\n' });
+  const buf = run('git', ['cat-file', '--batch'], { cwd: dir, input: shas.join('\n') + '\n', noLazyFetch: true });
   let i = 0;
   while (i < buf.length) {
     const nl = buf.indexOf(10, i);
