@@ -6,7 +6,7 @@ import { MAX_FILE_BYTES } from './config.ts';
 import { all, type DB, get, nowIso, tx } from './db/db.ts';
 import { entryKey, type DomToggle, type FileFacts, type Platform } from './domain.ts';
 import { clonePath, defaultBranch, diffNames, ensureClone, fetchBranch, lsTree, readBlobs, readmeAt, resolveRev, type RepoInfo, type TreeFile } from './git/source.ts';
-import { isParsed, languageOf, parseFile, type RepoContext } from './parse/index.ts';
+import { isParsed, languageOf, looksMinified, parseFile, type RepoContext } from './parse/index.ts';
 import { filePurpose, repoPurpose, symbolPurpose } from './purpose/heuristic.ts';
 
 export interface RepoIndexStats {
@@ -87,9 +87,11 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
       const buf = blobs.get(f.blobSha);
       if (!buf || buf.includes(0)) continue;
       const lang = languageOf(f.path)!;
+      const text = buf.toString('utf8');
+      if (looksMinified(text)) { if (known.has(f.path)) deleted.push(f.path); continue; }
       let facts: FileFacts;
       try {
-        facts = await parseFile(f.path, buf.toString('utf8'), ctx);
+        facts = await parseFile(f.path, text, ctx);
       } catch (e) {
         stats.filesFailed++;
         log(`  ! ${f.path}: ${(e as Error).message.slice(0, 160)}`);
