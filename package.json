@@ -14,7 +14,7 @@
     "rcb": "node bin/rcb.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --liftoff-only --test 'test/*.test.ts'",
-    "verify": "npm run typecheck && npm test",
+    "verify": "scripts/verify.sh",
     "mcp:smoke": "node scripts/mcp-smoke.ts",
     "ui:check": "PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright node scripts/ui-check.ts"
   },

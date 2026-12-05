@@ -8,7 +8,8 @@ export const APP_VERSION = '0.1.0';
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = process.env.RCB_DATA_DIR ?? path.join(PROJECT_ROOT, 'data');
-export const REPOS_DIR = path.join(DATA_DIR, 'repos');
+/** Bare clones. Override to share clones between an isolated verify DB and the real one. */
+export const REPOS_DIR = process.env.RCB_REPOS_DIR ?? path.join(DATA_DIR, 'repos');
 export const DB_PATH = process.env.RCB_DB ?? path.join(DATA_DIR, `${APP_NAME}.db`);
 
 export const OLLAMA_URL = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';

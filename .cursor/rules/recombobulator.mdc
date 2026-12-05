@@ -1,0 +1,9 @@
+---
+description: recombobulator architecture, invariants, and how to verify
+alwaysApply: true
+---
+Read AGENTS.md before changing code. Shared types live in src/domain.ts; the DB schema is src/db/schema.sql.
+Indexing must stay idempotent and keyed by entryKey(). Purposes keep provenance (purpose_source, purpose_model).
+Run Node with --liftoff-only (bin/rcb.ts handles it). In MCP code, log to stderr only.
+Before committing, run `npm run typecheck && npm test`. For anything user-facing, also run `scripts/verify.sh`, which uses an isolated DB.
+Use .cursor/skills/verify-recombobulator/SKILL.md to prove behavior.
