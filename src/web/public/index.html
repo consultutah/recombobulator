@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>recombobulator</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8a93a6;--acc:#7aa2ff;--warn:#ff8a5c;--ok:#5ad19a}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,Inter,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:18px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:16px;margin:0;letter-spacing:.3px}header .stats{color:var(--dim);font-size:12px}
+nav button{background:none;border:0;color:var(--dim);padding:6px 10px;cursor:pointer;border-radius:6px;font-size:14px}
+nav button.on{color:var(--fg);background:#232836}
+main{padding:14px 18px}.hidden{display:none!important}
+select,input,textarea{background:#0b0d12;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+button.act{background:var(--acc);color:#0b0d12;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+#cy{height:calc(100vh - 150px);border:1px solid var(--line);border-radius:8px;background:#0b0d12}
+.split{display:grid;grid-template-columns:1fr 360px;gap:12px}.side{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:calc(100vh - 150px)}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--panel);cursor:pointer;white-space:nowrap;color:var(--dim)}th.sorted{color:var(--fg)}
+td{max-width:420px;overflow:hidden;text-overflow:ellipsis}tr:hover td{background:#141822}.tablewrap{max-height:calc(100vh - 190px);overflow:auto;border:1px solid var(--line);border-radius:8px}
+.badge{display:inline-block;padding:1px 6px;border-radius:10px;font-size:11px;margin:1px 3px 1px 0;background:#232836}
+.b-shown{background:#16352a;color:var(--ok)}.b-hidden{background:#3a2420;color:var(--warn)}.b-disabled{background:#2f2a18;color:#e8c46a}.b-required{background:#1e2a44;color:var(--acc)}.b-readonly,.b-enabled{background:#2a2438;color:#c6a6ff}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px}.card h3{margin:0 0 6px;font-size:15px}.dim{color:var(--dim)}
+.warn{color:var(--warn)}pre{background:#0b0d12;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;font-size:12px;white-space:pre-wrap}
+a{color:var(--acc);cursor:pointer;text-decoration:none}
+</style></head>
+<body>
+<header><h1 id="appname">recombobulator</h1>
+<nav id="tabs"><button data-t="graph" class="on">Graph</button><button data-t="tables">Tables</button><button data-t="screens">Screens</button><button data-t="ontology">Ontology</button><button data-t="build">Search &amp; Build</button></nav>
+<span class="stats" id="stats"></span></header>
+<main>
+<section id="t-graph"><div class="row">
+  <select id="gview"><option value="code">Code map</option><option value="ontology">Ontology</option></select>
+  <select id="grepo"><option value="">All repos (folders)</option></select>
+  <span class="dim">Click a node for details. Orange = term whose meaning varies.</span></div>
+  <div class="split"><div id="cy"></div><div class="side" id="gside"><span class="dim">Select a node</span></div></div></section>
+
+<section id="t-tables" class="hidden"><div class="row">
+  <select id="tname"><option>entries</option><option>screens</option><option>fields</option><option>terms</option><option>term_senses</option><option>repos</option><option>runs</option></select>
+  <input id="tq" placeholder="filter…" size="30"><select id="trepo"><option value="">all repos</option></select><select id="tkind"><option value="">all kinds</option></select>
+  <span class="dim" id="tcount"></span><button id="tprev">‹</button><button id="tnext">›</button></div>
+  <div class="tablewrap"><table id="tbl"></table></div></section>
+
+<section id="t-screens" class="hidden"><div class="split"><div><div class="row"><input id="sq" placeholder="filter screens…" size="30"><select id="srepo"><option value="">all repos</option></select></div><div class="tablewrap"><table id="stbl"></table></div></div><div class="side" id="sside"><span class="dim">Pick a screen to see its fields and what shows, hides, or disables each one.</span></div></div></section>
+
+<section id="t-ontology" class="hidden"><div class="row"><label><input type="checkbox" id="onlyvar" checked> only terms whose meaning varies</label><input id="oq" placeholder="term…"></div><div id="olist"></div></section>
+
+<section id="t-build" class="hidden">
+  <div class="card"><h3>Search</h3><div class="row"><input id="q" size="60" placeholder="e.g. schedule a reminder notification"><select id="qmode"><option>hybrid</option><option>keyword</option><option>semantic</option></select><button class="act" id="qgo">Search</button></div><div id="qres"></div></div>
+  <div class="card"><h3>Plan a new build</h3><div class="dim">Describe what you want to build. You get the context pack an agent would get from the MCP <code>plan_build</code> tool.</div>
+  <div class="row" style="margin-top:8px"><textarea id="goal" rows="2" cols="90" placeholder="a customer portal to view and pay invoices"></textarea><button class="act" id="plango">Build context</button></div><pre id="planout" class="hidden"></pre></div>
+</section>
+</main>
+<script src="/vendor/cytoscape.min.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const api = (p) => fetch(p).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; });
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const short = (u) => String(u ?? '').split('/').pop();
+const badge = (effect, text) => `<span class="badge b-${effect}">${esc(effect)}${text ? ' when ' + esc(text) : ''}</span>`;
+
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('main > section').forEach((s) => s.classList.toggle('hidden', s.id !== 't-' + b.dataset.t));
+  ({ tables: loadTable, screens: loadScreens, ontology: loadOntology })[b.dataset.t]?.();
+});
+
+let stats;
+async function init() {
+  stats = await api('/api/stats');
+  document.title = $('#appname').textContent = stats.app;
+  const c = stats.counts;
+  $('#stats').textContent = `${c.repos} repos · ${c.entries} entries · ${c.screens} screens · ${c.fields} fields · ${c.terms} terms (${stats.variations} vary)`;
+  for (const sel of ['#grepo', '#trepo', '#srepo']) for (const r of stats.repos) $(sel).insertAdjacentHTML('beforeend', `<option value="${esc(r)}">${esc(short(r))}</option>`);
+  loadGraph();
+}
+
+// ---------- Graph ----------
+const COLORS = { repo: '#7aa2ff', dir: '#4b5875', file: '#56607a', class: '#5ad19a', screen: '#e8c46a', term: '#9aa7c7', variation: '#ff8a5c', sense: '#3a4560' };
+let cy;
+async function loadGraph() {
+  const view = $('#gview').value;
+  const g = await api(`/api/graph?view=${view}&repo=${encodeURIComponent($('#grepo').value)}`);
+  cy?.destroy();
+  cy = cytoscape({
+    container: $('#cy'), elements: [...g.nodes, ...g.edges],
+    style: [
+      { selector: 'node', style: { 'background-color': (n) => COLORS[n.data('type')] ?? '#888', label: 'data(label)', color: '#cfd5e3', 'font-size': 9, width: 'data(size)', height: 'data(size)', 'text-valign': 'bottom', 'text-margin-y': 3 } },
+      { selector: 'edge', style: { width: 1, 'line-color': '#2c3342', 'curve-style': 'bezier' } },
+      { selector: 'edge[?rel]', style: { width: 2, 'line-color': '#7aa2ff', 'target-arrow-shape': 'triangle', 'target-arrow-color': '#7aa2ff', label: 'data(label)', 'font-size': 8, color: '#7aa2ff' } },
+      { selector: ':selected', style: { 'border-width': 3, 'border-color': '#fff' } },
+    ],
+    layout: { name: 'cose', animate: false, nodeRepulsion: 9000, idealEdgeLength: 60, numIter: 800 },
+  });
+  window.__cy = cy; // handle for scripts/ui-check.ts
+  cy.on('tap', 'node', async (e) => {
+    const d = e.target.data();
+    let html = `<h3>${esc(d.label)}</h3><div class="dim">${esc(d.type)}</div><p>${esc(d.info ?? '')}</p>`;
+    if (d.screen) html += await screenHtml(d.screen);
+    if (d.id.startsWith('t:')) html += await termHtml(d.id.slice(2));
+    $('#gside').innerHTML = html;
+  });
+}
+$('#gview').onchange = loadGraph; $('#grepo').onchange = loadGraph;
+
+// ---------- Tables ----------
+const T = { sort: null, dir: 'asc', offset: 0, limit: 100 };
+async function loadTable() {
+  const name = $('#tname').value;
+  const qs = new URLSearchParams({ q: $('#tq').value, repo: $('#trepo').value, kind: $('#tkind').value, sort: T.sort ?? '', dir: T.dir, offset: T.offset, limit: T.limit });
+  const r = await api(`/api/table/${name}?${qs}`);
+  const kinds = $('#tkind'); const cur = kinds.value;
+  kinds.innerHTML = '<option value="">all kinds</option>' + r.kinds.map((k) => `<option ${k === cur ? 'selected' : ''}>${esc(k)}</option>`).join('');
+  $('#tcount').textContent = `${r.total ? T.offset + 1 : 0}–${Math.min(T.offset + T.limit, r.total)} of ${r.total}`;
+  $('#tbl').innerHTML = `<thead><tr>${r.cols.map((c) => `<th data-c="${c}" class="${T.sort === c ? 'sorted' : ''}">${c}${T.sort === c ? (T.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>` +
+    r.rows.map((row) => `<tr>${r.cols.map((c) => `<td title="${esc(row[c])}">${c === 'repo_uri' || c === 'uri' ? esc(short(row[c])) : esc(row[c])}</td>`).join('')}</tr>`).join('') + '</tbody>';
+  $('#tbl').querySelectorAll('th').forEach((th) => th.onclick = () => { T.dir = T.sort === th.dataset.c && T.dir === 'asc' ? 'desc' : 'asc'; T.sort = th.dataset.c; loadTable(); });
+}
+let tdeb; $('#tq').oninput = () => { clearTimeout(tdeb); tdeb = setTimeout(() => { T.offset = 0; loadTable(); }, 250); };
+$('#tname').onchange = () => { T.sort = null; T.offset = 0; $('#tkind').value = ''; loadTable(); };
+$('#trepo').onchange = $('#tkind').onchange = () => { T.offset = 0; loadTable(); };
+$('#tprev').onclick = () => { T.offset = Math.max(0, T.offset - T.limit); loadTable(); };
+$('#tnext').onclick = () => { T.offset += T.limit; loadTable(); };
+
+// ---------- Screens ----------
+async function screenHtml(key) {
+  const s = await api(`/api/screen?key=${encodeURIComponent(key)}`);
+  return `<div class="card"><h3>${esc(s.name)}</h3><div class="dim">${esc(s.framework)} · ${esc(s.platform)} · ${esc(short(s.repo_uri))}/${esc(s.file_path)}${s.route ? ' · route ' + esc(s.route) : ''}</div>
+  <table><thead><tr><th>field</th><th>control</th><th>rules</th></tr></thead><tbody>${s.fields.map((f) => `<tr><td><b>${esc(f.name)}</b>${f.label && f.label !== f.name ? `<div class="dim">${esc(f.label)}</div>` : ''}</td><td>${esc(f.control)}</td><td>${f.rules.map((r) => badge(r.effect, r.expression === 'true' ? '' : r.expression)).join('') || '<span class="dim">always</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+async function loadScreens() {
+  const r = await api(`/api/table/screens?limit=500&sort=fields&dir=desc&q=${encodeURIComponent($('#sq').value)}&repo=${encodeURIComponent($('#srepo').value)}`);
+  $('#stbl').innerHTML = '<thead><tr><th>screen</th><th>repo</th><th>framework</th><th>route</th><th>fields</th></tr></thead><tbody>' +
+    r.rows.map((s) => `<tr><td><a data-k="${esc(s.key)}">${esc(s.name)}</a><div class="dim">${esc(s.file_path)}</div></td><td>${esc(short(s.repo_uri))}</td><td>${esc(s.framework)}</td><td>${esc(s.route ?? '')}</td><td>${s.fields}</td></tr>`).join('') + '</tbody>';
+  $('#stbl').querySelectorAll('a[data-k]').forEach((a) => a.onclick = async () => { $('#sside').innerHTML = await screenHtml(a.dataset.k); });
+}
+$('#sq').oninput = () => { clearTimeout(tdeb); tdeb = setTimeout(loadScreens, 250); }; $('#srepo').onchange = loadScreens;
+
+// ---------- Ontology ----------
+async function termHtml(term) {
+  const t = await api(`/api/term?term=${encodeURIComponent(term)}`);
+  return `<div class="card"><h3>${t.has_variation ? '<span class="warn">⚠</span> ' : ''}${esc(t.display)} <span class="dim">(${esc(t.term)})</span></h3><p>${esc(t.summary)}</p>
+  <table><thead><tr><th>context</th><th>role</th><th>names</th><th>attributes</th></tr></thead><tbody>${t.senses.map((s) => `<tr><td>${esc(s.context)}</td><td>${esc(s.role)}</td><td>${esc(s.spellings.join(', '))}</td><td>${esc(s.attributes.join(', '))}${s.meaning ? `<div class="dim">${esc(s.meaning)}</div>` : ''}</td></tr>`).join('')}</tbody></table>
+  ${t.relations.length ? `<div class="dim" style="margin-top:6px">${t.relations.map((r) => `${esc(r.from_term)} —${esc(r.rel)}→ ${esc(r.to_term)} <span class="dim">(${esc(r.context)})</span>`).join('<br>')}</div>` : ''}</div>`;
+}
+async function loadOntology() {
+  const r = await api(`/api/table/terms?limit=300&sort=variation_score&dir=desc&variations=${$('#onlyvar').checked ? 1 : 0}&q=${encodeURIComponent($('#oq').value)}`);
+  $('#olist').innerHTML = (await Promise.all(r.rows.slice(0, 60).map((t) => termHtml(t.term)))).join('') || '<span class="dim">No terms. Run rcb ontology.</span>';
+}
+$('#onlyvar').onchange = loadOntology; $('#oq').oninput = () => { clearTimeout(tdeb); tdeb = setTimeout(loadOntology, 300); };
+
+// ---------- Search & Build ----------
+$('#qgo').onclick = async () => {
+  const hits = await api(`/api/search?q=${encodeURIComponent($('#q').value)}&mode=${$('#qmode').value}`);
+  $('#qres').innerHTML = '<table><tbody>' + hits.map((h) => `<tr><td>${h.score.toFixed(3)}</td><td>${esc(h.kind)}</td><td>${esc(short(h.repo_uri))}/${esc(h.file_path ?? '')}:${h.start_line ?? ''}<div><b>${esc([h.class_name, h.symbol_name].filter(Boolean).join('.'))}</b> ${esc(h.purpose)}</div></td><td><a data-k="${esc(h.key)}">source</a></td></tr><tr class="hidden" id="src-${btoa(unescape(encodeURIComponent(h.key))).replace(/=/g, '')}"><td colspan="4"><pre></pre></td></tr>`).join('') + '</tbody></table>';
+  $('#qres').querySelectorAll('a[data-k]').forEach((a) => a.onclick = async () => {
+    const row = document.getElementById('src-' + btoa(unescape(encodeURIComponent(a.dataset.k))).replace(/=/g, ''));
+    const s = await api(`/api/source?key=${encodeURIComponent(a.dataset.k)}`);
+    row.querySelector('pre').textContent = s.text; row.classList.toggle('hidden');
+  });
+};
+$('#q').onkeydown = (e) => e.key === 'Enter' && $('#qgo').click();
+$('#plango').onclick = async () => { $('#planout').classList.remove('hidden'); $('#planout').textContent = 'Building context…'; $('#planout').textContent = (await api(`/api/plan?goal=${encodeURIComponent($('#goal').value)}`)).markdown; };
+init().catch((e) => { $('#stats').textContent = 'Error: ' + e.message; });
+</script></body></html>
