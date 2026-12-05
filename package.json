@@ -1,0 +1,30 @@
+{
+  "name": "recombobulator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Index every repo in a GitHub org into SQLite: symbols, purposes, screens, fields, ontology. Served visually, as tables, and over MCP.",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "rcb": "./bin/rcb.ts"
+  },
+  "scripts": {
+    "rcb": "node bin/rcb.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'test/**/*.test.ts'",
+    "verify": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "cytoscape": "^3.35.0",
+    "tree-sitter-wasms": "^0.1.13",
+    "typescript": "^5.9.3",
+    "web-tree-sitter": "^0.20.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11"
+  }
+}
