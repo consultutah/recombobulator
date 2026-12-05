@@ -13,7 +13,7 @@ select,input,textarea{background:#0b0d12;color:var(--fg);border:1px solid var(--
 button.act{background:var(--acc);color:#0b0d12;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 #cy{height:calc(100vh - 150px);border:1px solid var(--line);border-radius:8px;background:#0b0d12}
-.split{display:grid;grid-template-columns:1fr 360px;gap:12px}.side{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:calc(100vh - 150px)}
+.split{display:grid;grid-template-columns:1fr 360px;gap:12px}.split-wide{grid-template-columns:minmax(280px,1fr) minmax(520px,46%)}.side{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:calc(100vh - 150px)}#sside td,#sside th{overflow:visible;text-overflow:unset;white-space:normal;max-width:none}#sside td:last-child{min-width:160px}#sside .badge{white-space:nowrap}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top}
 th{position:sticky;top:0;background:var(--panel);cursor:pointer;white-space:nowrap;color:var(--dim)}th.sorted{color:var(--fg)}
 td{max-width:420px;overflow:hidden;text-overflow:ellipsis}tr:hover td{background:#141822}.tablewrap{max-height:calc(100vh - 190px);overflow:auto;border:1px solid var(--line);border-radius:8px}
@@ -40,7 +40,7 @@ a{color:var(--acc);cursor:pointer;text-decoration:none}
   <span class="dim" id="tcount"></span><button id="tprev">‹</button><button id="tnext">›</button></div>
   <div class="tablewrap"><table id="tbl"></table></div></section>
 
-<section id="t-screens" class="hidden"><div class="split"><div><div class="row"><input id="sq" placeholder="filter screens…" size="30"><select id="srepo"><option value="">all repos</option></select></div><div class="tablewrap"><table id="stbl"></table></div></div><div class="side" id="sside"><span class="dim">Pick a screen to see its fields and what shows, hides, or disables each one.</span></div></div></section>
+<section id="t-screens" class="hidden"><div class="split split-wide"><div><div class="row"><input id="sq" placeholder="filter screens…" size="30"><select id="srepo"><option value="">all repos</option></select></div><div class="tablewrap"><table id="stbl"></table></div></div><div class="side" id="sside"><span class="dim">Pick a screen to see its fields and what shows, hides, or disables each one.</span></div></div></section>
 
 <section id="t-ontology" class="hidden"><div class="row"><label><input type="checkbox" id="onlyvar" checked> only terms whose meaning varies</label><input id="oq" placeholder="term…"></div><div id="olist"></div></section>
 
@@ -82,9 +82,9 @@ async function loadGraph() {
   const g = await api(`/api/graph?view=${view}&repo=${encodeURIComponent($('#grepo').value)}`);
   cy?.destroy();
   cy = cytoscape({
-    container: $('#cy'), elements: [...g.nodes, ...g.edges],
+    container: $('#cy'), elements: [...g.nodes, ...g.edges], minZoom: 0.15, maxZoom: 2.2,
     style: [
-      { selector: 'node', style: { 'background-color': (n) => COLORS[n.data('type')] ?? '#888', label: 'data(label)', color: '#cfd5e3', 'font-size': 9, width: 'data(size)', height: 'data(size)', 'text-valign': 'bottom', 'text-margin-y': 3 } },
+      { selector: 'node', style: { 'background-color': (n) => COLORS[n.data('type')] ?? '#888', label: 'data(label)', color: '#cfd5e3', 'font-size': 9, width: 'data(size)', height: 'data(size)', 'text-valign': 'bottom', 'text-margin-y': 3, 'min-zoomed-font-size': 7, 'text-max-width': 90, 'text-wrap': 'ellipsis' } },
       { selector: 'edge', style: { width: 1, 'line-color': '#2c3342', 'curve-style': 'bezier' } },
       { selector: 'edge[?rel]', style: { width: 2, 'line-color': '#7aa2ff', 'target-arrow-shape': 'triangle', 'target-arrow-color': '#7aa2ff', label: 'data(label)', 'font-size': 8, color: '#7aa2ff' } },
       { selector: ':selected', style: { 'border-width': 3, 'border-color': '#fff' } },
