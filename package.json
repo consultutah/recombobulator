@@ -13,8 +13,10 @@
   "scripts": {
     "rcb": "node bin/rcb.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test 'test/**/*.test.ts'",
-    "verify": "npm run typecheck && npm test"
+    "test": "node --liftoff-only --test 'test/*.test.ts'",
+    "verify": "npm run typecheck && npm test",
+    "mcp:smoke": "node scripts/mcp-smoke.ts",
+    "ui:check": "PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright node scripts/ui-check.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

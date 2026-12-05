@@ -38,6 +38,9 @@ const LAYER_RULES: Array<[RegExp, string]> = [
   [/(^|\/)(server|api|services?|routes|controllers|backend|functions|lambda|lib|System|State|Networking)(\/|$)/i, 'service'],
 ];
 export const layerOf = (path: string): string => LAYER_RULES.find(([re]) => re.test(path))?.[1] ?? 'core';
+/** Top-level folder separates sub-systems in a monorepo (server/, mobile/, web/). Root files share '.'. */
+export const areaOf = (path: string): string => (path.includes('/') ? path.split('/')[0]! : '.');
+export const contextOf = (repo: string, path: string, layer = layerOf(path)): string => `${repo}/${areaOf(path)}:${layer}`;
 const normAttr = (a: string) => a.replace(/[_\-\s]/g, '').toLowerCase();
 
 interface Sense { term: string; context: string; role: Role; spellings: Set<string>; attributes: Set<string>; evidence: Set<string>; refs: Set<string>; bases: Set<string> }
@@ -65,16 +68,16 @@ export async function buildOntology(db: DB, opts: { llm?: LlmProvider | null; lo
     if (!nt) continue;
     const members = JSON.parse(String(r.members ?? '[]')) as string[];
     const role: Role = flavor === 'table' || ((['struct', 'interface', 'type', 'record', 'class', 'enum'].includes(flavor)) && nt.role === 'other' && members.length > 0) ? 'entity' : nt.role;
-    const s = sense(nt.term, `${repoName(String(r.repo_uri))}:${flavor === 'table' ? 'data' : layerOf(String(r.file_path))}`, role);
+    const s = sense(nt.term, contextOf(repoName(String(r.repo_uri)), String(r.file_path), flavor === 'table' ? 'data' : undefined), role);
     s.spellings.add(name);
     s.evidence.add(String(r.key));
     for (const m of members) if (m.length > 1 && !/^(id|body|_|self)$/.test(m)) s.attributes.add(normAttr(m));
     for (const ref of JSON.parse(String(r.refs ?? '[]')) as string[]) s.refs.add(ref);
   }
-  for (const r of all(db, 'SELECT s.key, s.repo_uri, s.name, group_concat(f.name, char(31)) fields FROM screens s LEFT JOIN fields f ON f.screen_id = s.id GROUP BY s.id')) {
+  for (const r of all(db, 'SELECT s.key, s.repo_uri, s.file_path, s.name, group_concat(f.name, char(31)) fields FROM screens s LEFT JOIN fields f ON f.screen_id = s.id GROUP BY s.id')) {
     const nt = normalizeTerm(String(r.name));
     if (!nt) continue;
-    const s = sense(nt.term, `${repoName(String(r.repo_uri))}:ui`, 'ui');
+    const s = sense(nt.term, contextOf(repoName(String(r.repo_uri)), String(r.file_path), 'ui'), 'ui');
     s.spellings.add(String(r.name));
     s.evidence.add(String(r.key));
     for (const f of String(r.fields ?? '').split('\u001f')) if (f && /^[\w.]+$/.test(f)) s.attributes.add(normAttr(f.split('.').pop()!));
