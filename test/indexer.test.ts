@@ -11,6 +11,7 @@ const work = path.join(root, '.cache', `test-${process.pid}`);
 fs.rmSync(work, { recursive: true, force: true });
 process.env.RCB_DATA_DIR = path.join(work, 'data');
 process.env.RCB_DB = path.join(work, 'data', 'test.db');
+process.env.RCB_REPOS_DIR = path.join(work, 'data', 'repos'); // never reuse the real clones
 
 const { openDb, all, get } = await import('../src/db/db.ts');
 const { repoFromSpec } = await import('../src/git/source.ts');

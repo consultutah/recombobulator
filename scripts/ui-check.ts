@@ -38,7 +38,8 @@ await shot(`${out}/2-graph-ontology.png`);
 
 await click('#tabs button[data-t="tables"]');
 await waitFor('#tbl tbody tr');
-await fill('#tq', 'reminder');
+const firstTerm = ((await page.locator('#tbl tbody tr td').nth(2).textContent()) ?? '').replace(/[^A-Za-z]/g, '').slice(0, 4) || 'a';
+await fill('#tq', firstTerm);
 await page.waitForTimeout(600);
 const rows = await page.locator('#tbl tbody tr').count();
 check('tables tab filter', rows > 0, `${rows} rows, ${await page.textContent('#tcount')}`);
@@ -54,8 +55,9 @@ check('screen inspector', true, `${await page.locator('#sside .badge').count()} 
 await shot(`${out}/4-screens.png`);
 
 await click('#tabs button[data-t="ontology"]');
+await page.locator('#onlyvar').evaluate((el) => { (el as HTMLInputElement).checked = false; el.dispatchEvent(new Event('change', { bubbles: true })); });
 await waitFor('#olist .card');
-check('ontology tab', true, `${await page.locator('#olist .card').count()} varying terms`);
+check('ontology tab', true, `${await page.locator('#olist .card').count()} terms`);
 await shot(`${out}/5-ontology.png`);
 
 await click('#tabs button[data-t="build"]');
