@@ -209,17 +209,18 @@ async function loadLinkGraph() {
   const edges = g.edges.filter((e) => !hiddenKinds.has(e.kind) && (!rsel || e.from === rsel || e.to === rsel));
   const used = new Set(edges.flatMap((e) => [e.from, e.to]));
   const deg = {}; for (const e of edges) { deg[e.from] = (deg[e.from] ?? 0) + e.links; deg[e.to] = (deg[e.to] ?? 0) + e.links; }
-  const nodes = g.repos.filter((r) => used.has(r.uri)).map((r) => ({ data: { id: r.uri, label: r.name, size: 18 + Math.min(30, Math.sqrt(deg[r.uri] ?? 1) * 4), endpoints: r.endpoints } }));
+  const nodes = g.repos.filter((r) => used.has(r.uri)).map((r) => ({ data: { id: r.uri, label: r.name, size: 16 + Math.min(20, Math.sqrt(deg[r.uri] ?? 1) * 2.5), endpoints: r.endpoints } }));
   const els = [...nodes, ...edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, kind: e.kind, links: e.links, conf: e.maxConfidence, label: `${e.kind} ${e.links}`, width: 1.5 + Math.min(6, Math.log2(1 + e.links)) } }))];
   lcy?.destroy();
   lcy = cytoscape({
     container: $('#lcy'), elements: els, minZoom: 0.2, maxZoom: 2.5,
     style: [
       { selector: 'node', style: { 'background-color': '#7aa2ff', label: 'data(label)', color: '#e6e8ee', 'font-size': 11, width: 'data(size)', height: 'data(size)', 'text-valign': 'bottom', 'text-margin-y': 4, 'text-outline-color': '#0b0d12', 'text-outline-width': 2 } },
-      { selector: 'edge', style: { width: 'data(width)', 'line-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'text-rotation': 'autorotate', 'text-background-color': '#0b0d12', 'text-background-opacity': 0.8, 'text-background-padding': 1, opacity: (e) => 0.45 + 0.55 * e.data('conf') } },
+      { selector: 'edge', style: { width: 'data(width)', 'line-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', 'control-point-step-size': 28, 'arrow-scale': 0.8, label: 'data(label)', 'font-size': 9, color: (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'text-rotation': 'autorotate', 'text-background-color': '#0b0d12', 'text-background-opacity': 0.8, 'text-background-padding': 1, opacity: (e) => 0.45 + 0.55 * e.data('conf') } },
       { selector: ':selected', style: { 'border-width': 3, 'border-color': '#fff', 'line-style': 'dashed' } },
     ],
-    layout: { name: 'cose', animate: false, nodeRepulsion: 40000, idealEdgeLength: 140, edgeElasticity: 60, numIter: 1500, padding: 30 },
+    // Few repos: a circle keeps every kind's parallel edge and label readable. Many: force-directed.
+    layout: nodes.length <= 14 ? { name: 'circle', animate: false, padding: 50, sort: (a, b) => a.data('label').localeCompare(b.data('label')) } : { name: 'cose', animate: false, nodeRepulsion: 40000, idealEdgeLength: 140, edgeElasticity: 60, numIter: 1500, padding: 30 },
   });
   window.__lcy = lcy; // handle for scripts/ui-check.ts
   if (!nodes.length) $('#lside').innerHTML = '<span class="dim">No cross-repo links at this confidence. Lower the minimum or index more repos.</span>';
