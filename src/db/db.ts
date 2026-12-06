@@ -46,7 +46,7 @@ export function finishRun(db: DB, id: number, status: 'ok' | 'failed', stats: un
 }
 
 /** Additive column migrations for DBs created by older versions (CREATE TABLE IF NOT EXISTS won't add columns). */
-const ADDED_COLUMNS: Array<[table: string, column: string, decl: string]> = [['entries', 'refs', 'TEXT']];
+const ADDED_COLUMNS: Array<[table: string, column: string, decl: string]> = [['entries', 'refs', 'TEXT'], ['repos', 'links_version', 'INTEGER']];
 function migrate(db: DB): void {
   for (const [table, column, decl] of ADDED_COLUMNS) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;

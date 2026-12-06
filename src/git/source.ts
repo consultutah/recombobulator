@@ -78,7 +78,7 @@ export function repoFromSpec(spec: string): RepoInfo {
   const local = spec.startsWith('file://') ? spec.slice(7) : fs.existsSync(spec) ? path.resolve(spec) : null;
   if (local) {
     const name = path.basename(local).replace(/\.git$/, '');
-    return { uri: `file://${local}`, owner: 'local', name, cloneUrl: local, defaultBranch: null, description: null, isPrivate: null, primaryLanguage: null };
+    return { uri: `file://${local}`, owner: path.basename(path.dirname(local)) || 'local', name, cloneUrl: local, defaultBranch: null, description: null, isPrivate: null, primaryLanguage: null };
   }
   const m = spec.match(/^(?:https:\/\/github\.com\/)?([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
   if (!m) throw new Error(`Not a repo spec: ${spec}`);

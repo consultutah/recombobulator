@@ -205,3 +205,42 @@ CREATE TABLE IF NOT EXISTS skipped_files (
   reason    TEXT NOT NULL,
   PRIMARY KEY (repo_uri, path)
 );
+
+-- Cross-repo links (docs/cross-repo-links.md). Endpoints are per-file facts owned like entries; links are derived.
+CREATE TABLE IF NOT EXISTS link_endpoints (
+  id         INTEGER PRIMARY KEY,
+  repo_uri   TEXT NOT NULL REFERENCES repos(uri) ON DELETE CASCADE,
+  file_path  TEXT NOT NULL,                   -- '' for repo-level endpoints (repo:owner/name, svc:name)
+  line       INTEGER,
+  entry_key  TEXT,                            -- enclosing symbol (entries.key), when there is one
+  kind       TEXT NOT NULL,                   -- package | http | contract | rpc | data | message | config | copy
+  role       TEXT NOT NULL CHECK (role IN ('provides','consumes','uses')),
+  key        TEXT NOT NULL,                   -- normalized identity, e.g. 'GET /users/{}', 'table:order'
+  snippet    TEXT,
+  meta       TEXT,                            -- JSON, kind-specific (columns, method, host, minhash)
+  resolved   INTEGER NOT NULL DEFAULT 0       -- 0 until matched against other repos' endpoints
+);
+CREATE INDEX IF NOT EXISTS link_endpoints_file ON link_endpoints(repo_uri, file_path);
+CREATE INDEX IF NOT EXISTS link_endpoints_key ON link_endpoints(kind, key);
+CREATE INDEX IF NOT EXISTS link_endpoints_unresolved ON link_endpoints(resolved) WHERE resolved = 0;
+CREATE TABLE IF NOT EXISTS link_buckets (
+  bucket      TEXT NOT NULL,                  -- coarse lookup key (kind-prefixed)
+  endpoint_id INTEGER NOT NULL REFERENCES link_endpoints(id) ON DELETE CASCADE,
+  PRIMARY KEY (bucket, endpoint_id)
+);
+CREATE INDEX IF NOT EXISTS link_buckets_endpoint ON link_buckets(endpoint_id);
+CREATE TABLE IF NOT EXISTS links (
+  id            INTEGER PRIMARY KEY,
+  kind          TEXT NOT NULL,
+  from_endpoint INTEGER NOT NULL REFERENCES link_endpoints(id) ON DELETE CASCADE,  -- provider / definer / producer
+  to_endpoint   INTEGER NOT NULL REFERENCES link_endpoints(id) ON DELETE CASCADE,  -- consumer / user
+  from_repo     TEXT NOT NULL,
+  to_repo       TEXT NOT NULL,
+  confidence    REAL NOT NULL,                -- 0..1
+  reason        TEXT NOT NULL,                -- why the matcher accepted the pair
+  detail        TEXT,                         -- JSON (term + column diff for data, jaccard for copy, ...)
+  created_at    TEXT NOT NULL,
+  UNIQUE (from_endpoint, to_endpoint, kind)
+);
+CREATE INDEX IF NOT EXISTS links_repos ON links(from_repo, to_repo);
+CREATE INDEX IF NOT EXISTS links_to ON links(to_endpoint);

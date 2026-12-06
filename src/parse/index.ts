@@ -34,14 +34,21 @@ const EXT_LANG: Record<string, string> = {
   vue: 'vue', svelte: 'svelte', erb: 'erb', rhtml: 'erb', razor: 'razor', cshtml: 'razor', vbhtml: 'razor', jsp: 'jsp', jspx: 'jsp', tag: 'jsp', jspf: 'jsp',
   xaml: 'xaml', axaml: 'xaml', fxml: 'fxml', ui: 'qtui',
   gd: 'gdscript', sql: 'sql',
+  proto: 'proto', graphql: 'graphql', gql: 'graphql', graphqls: 'graphql', prisma: 'prisma', csproj: 'xml', fsproj: 'xml', vbproj: 'xml', gradle: 'gradle',
   md: 'markdown', mdx: 'markdown', json: 'json', yml: 'yaml', yaml: 'yaml', toml: 'toml', css: 'css', scss: 'scss', sh: 'shell', plist: 'plist', xml: 'xml', haml: 'haml', slim: 'slim',
 };
 /** Languages that only get a file row (no symbols). HAML/Slim are listed so they're visible, not parsed. */
-const FILE_ONLY = new Set(['markdown', 'json', 'yaml', 'toml', 'css', 'scss', 'shell', 'plist', 'xml']);
+const FILE_ONLY = new Set(['markdown', 'json', 'yaml', 'toml', 'css', 'scss', 'shell', 'plist', 'xml', 'proto', 'graphql', 'prisma', 'gradle', 'gomod', 'gitmodules', 'dotenv', 'requirements']);
 
 export function languageOf(path: string): string | null {
   if (/(^|\/)res\/layout[\w-]*\/[^/]+\.xml$/.test(path)) return 'android_layout';
   if (/(^|\/)(Gemfile|Rakefile|Guardfile|Capfile)$/.test(path)) return 'ruby';
+  // Files that only matter for cross-repo links (manifests, env templates): file rows, link endpoints, no symbols.
+  if (/(^|\/)go\.mod$/.test(path)) return 'gomod';
+  if (/(^|\/)\.gitmodules$/.test(path)) return 'gitmodules';
+  if (/(^|\/)\.env(\.[\w-]+)?$/.test(path)) return 'dotenv';
+  if (/(^|\/)(requirements[\w.-]*|constraints)\.txt$|(^|\/)requirements\/[\w.-]+\.txt$/.test(path)) return 'requirements';
+  if (/(^|\/)(Pipfile|setup\.cfg)$/.test(path)) return 'toml';
   const ext = path.split('.').pop()!.toLowerCase();
   return EXT_LANG[ext] ?? null;
 }

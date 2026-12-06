@@ -8,6 +8,10 @@ import { blobSizes, clonePath, defaultBranch, diffNames, ensureClone, fetchBlobs
 import { isParsed, languageOf, parseFile, type RepoContext } from './parse/index.ts';
 import { type Includable, skipByContent, skipByPath, type SkipReason } from './parse/skip.ts';
 import { filePurpose, repoPurpose, symbolPurpose } from './purpose/heuristic.ts';
+import { extractEndpoints } from './links/extract.ts';
+import { repoEndpoints } from './links/extract-manifests.ts';
+import { type EndpointFact, LINKS_VERSION } from './links/model.ts';
+import { deleteEndpoints, replaceEndpoints, resolveLinks } from './links/store.ts';
 
 export interface RepoIndexStats {
   repo: string;
@@ -30,6 +34,12 @@ export interface RepoIndexStats {
   /** blobs left out of the partial clone that were fetched because they are source */
   blobsFetched: number;
   largestFileBytes: number;
+  /** link endpoints written for changed files, and cross-repo links created when they were resolved */
+  endpoints: number;
+  linksAdded: number;
+  linksMs: number;
+  /** endpoints re-extracted for every file because the extractors changed (repos.links_version) */
+  relinked: boolean;
   ms: number;
   changedFiles: string[];
 }
@@ -50,10 +60,12 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
   const tip = opts.rev ? resolveRev(dir, opts.rev) : tipOfBranch;
   const prev = (get(db, 'SELECT indexed_sha FROM repos WHERE uri = ?', repo.uri)?.indexed_sha as string | null) ?? null;
 
-  const stats: RepoIndexStats = { repo: repo.uri, mode: 'full', from: prev, to: tip, candidates: 0, filesParsed: 0, filesUnchanged: 0, filesDeleted: 0, filesFailed: 0, entriesAdded: 0, entriesChanged: 0, entriesUnchanged: 0, entriesRemoved: 0, screens: 0, fields: 0, skipped: {}, blobsFetched: 0, largestFileBytes: 0, ms: 0, changedFiles: [] };
+  const stats: RepoIndexStats = { repo: repo.uri, mode: 'full', from: prev, to: tip, candidates: 0, filesParsed: 0, filesUnchanged: 0, filesDeleted: 0, filesFailed: 0, entriesAdded: 0, entriesChanged: 0, entriesUnchanged: 0, entriesRemoved: 0, screens: 0, fields: 0, skipped: {}, blobsFetched: 0, largestFileBytes: 0, endpoints: 0, linksAdded: 0, linksMs: 0, relinked: false, ms: 0, changedFiles: [] };
   const include = opts.include ?? new Set<Includable>();
   const failedBefore = all(db, 'SELECT path FROM files WHERE repo_uri = ? AND parsed = -1', repo.uri).map((r) => String(r.path));
-  if (prev === tip && !opts.full && !failedBefore.length) {
+  const relink = Number(get(db, 'SELECT links_version FROM repos WHERE uri = ?', repo.uri)?.links_version ?? 0) !== LINKS_VERSION;
+  stats.relinked = relink;
+  if (prev === tip && !opts.full && !failedBefore.length && !relink) {
     stats.mode = 'noop';
     stats.ms = Date.now() - t0;
     return stats;
@@ -65,7 +77,7 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
   const known = new Map(all(db, 'SELECT path, blob_sha, parsed FROM files WHERE repo_uri = ?', repo.uri).map((r) => [String(r.path), Number(r.parsed) === -1 ? 'failed' : String(r.blob_sha)]));
   let candidates: string[];
   let deleted: string[];
-  if (prev && !opts.full && commitExists(dir, prev)) {
+  if (prev && !opts.full && !relink && commitExists(dir, prev)) {
     stats.mode = 'incremental';
     const changes = diffNames(dir, prev, tip);
     candidates = [...new Set([...changes.filter((c) => c.status !== 'D').map((c) => c.path), ...failedBefore])];
@@ -94,7 +106,7 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
     const reason = skipByPath(p, include);
     if (reason) { skip(f, reason); continue; }
     stats.candidates++;
-    if (known.get(p) === f.blobSha && !opts.full) { stats.filesUnchanged++; continue; }
+    if (known.get(p) === f.blobSha && !opts.full && !relink) { stats.filesUnchanged++; continue; }
     todo.push(f);
   }
 
@@ -120,8 +132,10 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
       const lang = languageOf(f.path)!;
       const text = buf.toString('utf8');
       let facts: FileFacts;
+      let eps: EndpointFact[] = [];
       try {
         facts = await parseFile(f.path, text, ctx);
+        try { eps = extractEndpoints(f.path, text, lang, facts); } catch (e) { log(`  ! ${f.path}: link extraction: ${(e as Error).message.slice(0, 120)}`); }
       } catch (e) {
         stats.filesFailed++;
         log(`  ! ${f.path}: ${(e as Error).message.slice(0, 160)}`);
@@ -129,7 +143,7 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
           ON CONFLICT(repo_uri, path) DO UPDATE SET blob_sha = excluded.blob_sha, parsed = -1`).run(repo.uri, f.path, f.blobSha, lang, f.size);
         continue;
       }
-      tx(db, () => replaceFile(db, repo.uri, f, lang, facts, tip, stats));
+      tx(db, () => replaceFile(db, repo.uri, f, lang, facts, tip, stats, eps));
       stats.filesParsed++;
       stats.changedFiles.push(f.path);
     }
@@ -139,6 +153,7 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
       const n = Number(db.prepare('DELETE FROM entries WHERE repo_uri = ? AND file_path = ?').run(repo.uri, p).changes);
       db.prepare('DELETE FROM screens WHERE repo_uri = ? AND file_path = ?').run(repo.uri, p);
       db.prepare('DELETE FROM files WHERE repo_uri = ? AND path = ?').run(repo.uri, p);
+      deleteEndpoints(db, repo.uri, p);
       if (!byPath.has(p)) unSkip.run(repo.uri, p);
       if (n) stats.entriesRemoved += n;
       stats.filesDeleted++;
@@ -146,8 +161,12 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
     }
     joinRepoWide(db, repo.uri);
     upsertRepoEntry(db, repo, dir, tip, tree);
-    db.prepare('UPDATE repos SET indexed_sha = ?, indexed_at = ?, default_branch = ? WHERE uri = ?').run(tip, nowIso(), branch, repo.uri);
+    if (relink || !get(db, "SELECT 1 FROM link_endpoints WHERE repo_uri = ? AND file_path = ''", repo.uri)) stats.endpoints += replaceEndpoints(db, repo.uri, '', repoEndpoints(repo.owner, repo.name));
+    db.prepare('UPDATE repos SET indexed_sha = ?, indexed_at = ?, default_branch = ?, links_version = ? WHERE uri = ?').run(tip, nowIso(), branch, LINKS_VERSION, repo.uri);
   });
+  const r = resolveLinks(db);
+  stats.linksAdded = r.links;
+  stats.linksMs = r.ms;
   stats.ms = Date.now() - t0;
   return stats;
 }
@@ -174,7 +193,7 @@ interface DesiredEntry {
   purpose: { text: string; source: string; model: string | null };
 }
 
-function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: FileFacts, tip: string, stats: RepoIndexStats): void {
+function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: FileFacts, tip: string, stats: RepoIndexStats, eps: EndpointFact[] = []): void {
   const now = nowIso();
   const desired: DesiredEntry[] = [];
   desired.push({ key: entryKey(repoUri, 'file', f.path, null, null), kind: 'file', className: null, name: null, flavor: lang, signature: null, startLine: 1, endLine: null, doc: facts.doc, code: null, members: null, refs: null, hash: f.blobSha, purpose: filePurpose(f.path, facts) });
@@ -210,6 +229,10 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
   }
   const del = db.prepare('DELETE FROM entries WHERE key = ?');
   for (const k of existing.keys()) { del.run(k); stats.entriesRemoved++; }
+  // Link endpoints are owned by the file like its entries; evidence points at the innermost enclosing symbol.
+  const spans = desired.filter((d) => d.kind !== 'file' && d.startLine && d.endLine).map((d) => ({ key: d.key, a: d.startLine!, b: d.endLine! }));
+  const symbolAt = (line: number) => spans.filter((x) => line >= x.a && line <= x.b).sort((x, y) => (x.b - x.a) - (y.b - y.a))[0]?.key ?? null;
+  stats.endpoints += replaceEndpoints(db, repoUri, f.path, eps, symbolAt);
 
   db.prepare('DELETE FROM screens WHERE repo_uri = ? AND file_path = ?').run(repoUri, f.path);
   const insScreen = db.prepare('INSERT INTO screens(key, repo_uri, file_path, name, screen_kind, platform, framework, route, start_line, indexed_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING');
