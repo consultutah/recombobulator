@@ -95,9 +95,9 @@ function originalTags(html: string): Map<number, string> {
 }
 
 export async function extractMarkupScreen(filePath: string, html: string, o: MarkupOptions): Promise<{ screen: ScreenFact | null; inlineScripts: Array<{ text: string; line: number }> }> {
-  const parser = await parserFor('html');
+  const parser = await parserFor('html', 'modern');
   let tree: Parser.Tree;
-  try { tree = parser.parse(neutralizeTags(html)); } catch { resetParser('html'); throw new Error('html parse failed after tag neutralization'); }
+  try { tree = parser.parse(neutralizeTags(html)); } catch { resetParser('html', 'modern'); throw new Error('html parse failed after tag neutralization'); }
   const offsetLine = o.offsetLine ?? 0;
   const orig = originalTags(html);
   const regions = regionsFor(o.dialect, html);
@@ -126,6 +126,16 @@ export async function extractMarkupScreen(filePath: string, html: string, o: Mar
       const lt = tag.toLowerCase();
       if (lt === 'c:if' || lt === 'c:when') { const t = a.get('test'); if (t) own.push(cond('shown', t.replace(/^\$\{(.*)\}$/s, '$1'), 'jstl')); }
       if (lt === 'c:otherwise') own.push(cond('shown', 'no preceding c:when matched', 'jstl'));
+      // th:switch/th:case (Thymeleaf) and [ngSwitch]/*ngSwitchCase (Angular): shown when the switch value matches.
+      for (const [caseAttr, switchAttrs, via] of [['th:case', ['th:switch'], 'thymeleaf-switch'], ['*ngSwitchCase', ['[ngSwitch]', 'ngSwitch'], 'angular-switch'], ['*ngSwitchDefault', ['[ngSwitch]', 'ngSwitch'], 'angular-switch']] as const) {
+        if (!a.has(caseAttr)) continue;
+        let sw: string | null = null;
+        for (let p = n.parent; p && sw === null; p = p.parent) if (p.type === 'element') { const pa = attributes(p); sw = switchAttrs.map((k) => pa.get(k)).find((v) => v != null) ?? null; }
+        if (sw === null) continue;
+        const unwrap = (v: string) => v.replace(/^\$\{(.*)\}$/s, '$1').trim();
+        const c = a.get(caseAttr) ?? '';
+        own.push(cond('shown', caseAttr === '*ngSwitchDefault' || c === '*' ? `${unwrap(sw)} matches no other case` : `${unwrap(sw)} == ${unwrap(c)}`, via));
+      }
       if (lt === 'title') title = textOf(n) || null;
       if (lt === 'label') { const f = a.get('for') ?? a.get('asp-for'); if (f) labels.set(f, textOf(n)); }
       if (lt === 'fieldset' && a.has('disabled')) own.push(cond('disabled', flagValue(a.get('disabled') ?? ''), 'fieldset'));

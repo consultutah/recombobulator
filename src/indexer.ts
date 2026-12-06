@@ -234,7 +234,7 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
 function joinRepoWide(db: DB, repoUri: string): void {
   // Script/code toggles (DOM scripts, code-behind setVisible/IsEnabled/..., Tk config) join to fields by id.
   // A toggle prefers fields in its own file or a sibling with the same stem (Form1.cs ↔ Form1.Designer.cs,
-  // LoginController.java ↔ login.fxml); only when none match does it fall back to every field with that id.
+  // LoginController.java ↔ login.fxml); otherwise the same directory, otherwise one unambiguous file. Duplicate rules collapse.
   db.prepare("DELETE FROM field_conditions WHERE (via = 'dom-script' OR via LIKE 'code:%') AND field_id IN (SELECT f.id FROM fields f JOIN screens s ON s.id = f.screen_id WHERE s.repo_uri = ?)").run(repoUri);
   const toggles = all(db, 'SELECT path, dom_toggles FROM files WHERE repo_uri = ? AND dom_toggles IS NOT NULL', repoUri).flatMap((r) => (JSON.parse(String(r.dom_toggles)) as DomToggle[]).map((t) => ({ ...t, file: String(r.path) })));
   if (toggles.length) {
@@ -246,11 +246,22 @@ function joinRepoWide(db: DB, repoUri: string): void {
     }
     const stem = (p: string) => p.split('/').pop()!.replace(/(\.Designer|\.g|\.xaml|Controller|Activity|Fragment|Window|Form|Page|View)?\.\w+$/i, '').replace(/^(activity|fragment|dialog)_/, '').replace(/[_-]/g, '').toLowerCase();
     const ins = db.prepare('INSERT INTO field_conditions(field_id, effect, expression, depends_on, via) VALUES (?,?,?,?,?)');
+    const seen = new Set<string>();
     for (const t of toggles) {
       const cands = fieldsById.get(t.domId) ?? [];
       const near = cands.filter((c) => c.file === t.file || stem(c.file) === stem(t.file));
+      // Fallbacks stay narrow: same directory, else one unambiguous file. An id like `widget` that appears in
+      // many unrelated files is not evidence that this script toggles any of them.
+      const dir = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
+      const sameDir = cands.filter((c) => dir(c.file) === dir(t.file));
+      const targets = near.length ? near : sameDir.length ? sameDir : new Set(cands.map((c) => c.file)).size === 1 ? cands : [];
       const via = t.condition.via?.startsWith('code:') ? t.condition.via : 'dom-script';
-      for (const c of near.length ? near : cands) ins.run(c.id, t.condition.effect, t.condition.expression, JSON.stringify(t.condition.dependsOn), via);
+      for (const c of targets) {
+        const k = `${c.id}\0${t.condition.effect}\0${t.condition.expression}\0${via}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        ins.run(c.id, t.condition.effect, t.condition.expression, JSON.stringify(t.condition.dependsOn), via);
+      }
     }
   }
   const routes = all(db, 'SELECT routes FROM files WHERE repo_uri = ? AND routes IS NOT NULL', repoUri).flatMap((r) => JSON.parse(String(r.routes)) as Array<{ route: string; component: string }>);

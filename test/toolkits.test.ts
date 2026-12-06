@@ -168,3 +168,38 @@ test('Angular (@if, *ngIf, [disabled]); Svelte ({#if}, disabled={x}, bind:value)
   assert.deepEqual(routes(ne).sort(), ['GET /articles/:slug ArticleController.findOne', 'POST /articles ArticleController.create']);
 });
 const f2 = (f: FileFacts) => f.symbols.find((s) => s.kind === 'function' && s.flavor !== 'route')?.name;
+
+test('Slim and HAML: translated line-for-line to ERB; form helpers, if/else by indentation, tag attributes', async () => {
+  const s = await parseFile('app/views/repos/new.html.slim', `- if user_signed_in?\n  = form_tag repos_path do\n    => text_field_tag :url, @full_name, placeholder: 'repo url'\n    input#token type="text" name="token" required=true disabled=locked?\n- else\n  p Log in first\n  = text_field_tag :guest\n`, ctx);
+  assert.equal(s.screens[0]!.framework, 'rails-slim');
+  assert.equal(s.screens[0]!.name, 'repos/new');
+  assert.deepEqual(rules(field(s, 'url')), ['shown:user_signed_in?']);
+  assert.equal(field(s, 'url')!.line, 3);
+  assert.ok(rules(field(s, 'token')).includes('required:true'));
+  assert.deepEqual(rules(field(s, 'guest')), ['shown:!user_signed_in?']);
+  const h = await parseFile('app/views/users/edit.html.haml', `= form_for @user do |f|\n  - if current_user.admin?\n    = f.text_field :role, disabled: @user == current_user\n  - else\n    %p Not admin\n  %input#nick{type: "text", name: "nick", required: true}\n  = f.submit "Save"\n`, ctx);
+  assert.equal(h.screens[0]!.framework, 'rails-haml');
+  assert.deepEqual(rules(field(h, 'role')), ['disabled:@user == current_user', 'shown:current_user.admin?']);
+  assert.deepEqual(rules(field(h, 'nick')), ['required:true']);
+  assert.equal(field(h, 'nick')!.line, 6);
+});
+
+test('Razor: C# comparisons in markup (`row < Model`) parse instead of crashing the HTML grammar', async () => {
+  const f = await parseFile('Views/Manage/Codes.cshtml', `@model CodesViewModel\n<div>\n  @for (var row = 0; row < Model.Codes.Length; row += 2)\n  {\n    <code>@Model.Codes[row]</code><text>&nbsp;</text>\n  }\n  <input asp-for="Name" required />\n</div>\n`, ctx);
+  assert.ok(field(f, 'Name'));
+});
+
+test('Code toggles on a loop variable or parameter name no particular widget', async () => {
+  const f = await parseFile('app/search.py', `from PyQt5.QtWidgets import QWidget, QLineEdit\nclass W(QWidget):\n    def __init__(self):\n        super().__init__()\n        self.search = QLineEdit()\n        self.widget = QLineEdit()\n    def update_display(self, text):\n        for widget in self.widgets:\n            widget.setVisible(widget.name.startswith(text))\n    def toggle(self, on):\n        self.search.setEnabled(on)\n`, ctx);
+  const toggles = (f.domToggles ?? []).map((t) => `${t.domId} ${t.condition.effect}:${t.condition.expression}`);
+  assert.deepEqual(toggles, ['search enabled:on']);
+});
+
+test('Switch/case visibility: Thymeleaf th:switch/th:case and Angular [ngSwitch]/*ngSwitchCase', async () => {
+  const t = await parseFile('src/main/resources/templates/fragments/inputField.html', `<html xmlns:th="https://www.thymeleaf.org"><body><div th:switch="\${type}">\n  <input th:case="'text'" name="a" type="text" th:field="*{name}" />\n  <input th:case="*" name="b" type="date" />\n</div></body></html>\n`, ctx);
+  assert.deepEqual(rules(field(t, 'a')), ["shown:type == 'text'"]);
+  assert.deepEqual(rules(field(t, 'b')), ['shown:type matches no other case']);
+  const g = await parseFile('src/app/pay.component.html', `<div [ngSwitch]="method">\n  <input *ngSwitchCase="'card'" name="card">\n  <input *ngSwitchDefault name="iban">\n</div>\n`, ctx);
+  assert.deepEqual(rules(field(g, 'card')), ["shown:method == 'card'"]);
+  assert.deepEqual(rules(field(g, 'iban')), ['shown:method matches no other case']);
+});

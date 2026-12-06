@@ -108,6 +108,21 @@ const nameOfNode = (n: Node | null) => n?.childForFieldName('name')?.text ?? nul
 
 const BOOL = (s: string) => (/^(true|True)$/.test(s) ? true : /^(false|False)$/.test(s) ? false : null);
 
+/** True when `name` is a loop variable or parameter in scope at `n`, so it stands for many widgets, not one. */
+function boundLocally(n: Node, name: string): boolean {
+  for (let p: Node | null = n.parent; p; p = p.parent) {
+    if (/^(for_statement|for_in_clause|enhanced_for_statement|foreach_statement)$/.test(p.type)) {
+      const v = p.childForFieldName('left') ?? p.childForFieldName('name');
+      if (v && new RegExp(String.raw`(^|[\s,(])${name}($|[\s,)])`).test(v.text)) return true;
+    }
+    if (/^(function_definition|lambda|method_declaration|constructor_declaration|local_function_statement|lambda_expression)$/.test(p.type)) {
+      const params = p.childForFieldName('parameters');
+      if (params && params.namedChildren.some((c) => (c.childForFieldName('name')?.text ?? c.text.split(/[\s:=]/)[0]) === name || c.text.split(/\s+/).at(-1) === name)) return true;
+    }
+  }
+  return false;
+}
+
 export function codeToggles(root: Node, lang: Lang): DomToggle[] {
   const out: DomToggle[] = [];
   const aliases = new Map<string, string>();
@@ -121,6 +136,7 @@ export function codeToggles(root: Node, lang: Lang): DomToggle[] {
   const emit = (n: Node, recv: string | null, effectIfTrue: ConditionEffect, effectIfFalse: ConditionEffect, value: string) => {
     const id = idFromRecv(recv, aliases);
     if (!id) return;
+    if (recv && /^\w+$/.test(recv) && boundLocally(n, recv)) return; // `for w in widgets: w.hide()` names no particular widget
     const where = nameOfNode(enclosing(n, /^(function_definition|method_declaration|constructor_declaration|local_function_statement)$/));
     const branches = branchConditions(n, lang);
     const b = BOOL(value.trim());

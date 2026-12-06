@@ -10,6 +10,7 @@ import { railsPostProcess } from '../frameworks/rails.ts';
 import { aspnetRoutes, pythonRoutes, springRoutes } from '../frameworks/server-routes.ts';
 import { codeBuiltScreens, codeToggles, pythonFormScreens, streamlitScreen } from '../screens/code-ui.ts';
 import { erbFormFields } from '../screens/erb.ts';
+import { indentToErb } from '../screens/indent-templates.ts';
 import { domToggles } from '../screens/html.ts';
 import { extractMarkupScreen, type MarkupOptions } from '../screens/markup.ts';
 import type { Dialect } from '../screens/regions.ts';
@@ -36,7 +37,7 @@ const EXT_LANG: Record<string, string> = {
   md: 'markdown', mdx: 'markdown', json: 'json', yml: 'yaml', yaml: 'yaml', toml: 'toml', css: 'css', scss: 'scss', sh: 'shell', plist: 'plist', xml: 'xml', haml: 'haml', slim: 'slim',
 };
 /** Languages that only get a file row (no symbols). HAML/Slim are listed so they're visible, not parsed. */
-const FILE_ONLY = new Set(['markdown', 'json', 'yaml', 'toml', 'css', 'scss', 'shell', 'plist', 'xml', 'haml', 'slim']);
+const FILE_ONLY = new Set(['markdown', 'json', 'yaml', 'toml', 'css', 'scss', 'shell', 'plist', 'xml']);
 
 export function languageOf(path: string): string | null {
   if (/(^|\/)res\/layout[\w-]*\/[^/]+\.xml$/.test(path)) return 'android_layout';
@@ -110,6 +111,18 @@ const erb: Handler = (path, text, ctx) => markup(path, text, ctx, {
   name: path.replace(/^.*app\/views\//, '').replace(/\.html\.erb$|\.erb$/, ''),
   extraFields: (h) => erbFormFields(text, h),
 });
+
+/** Slim and HAML: translated line-for-line to ERB, then the ERB extractor runs on that. */
+const indentTemplate = (language: 'slim' | 'haml'): Handler => (path, text, ctx) => {
+  const erbText = indentToErb(text, language === 'haml');
+  return markup(path, erbText, ctx, {
+    language, framework: `rails-${language}`, dialect: 'erb',
+    name: path.replace(/^.*app\/views\//, '').replace(new RegExp(`(\\.html)?\\.${language}$`), ''),
+    extraFields: (h) => erbFormFields(erbText, h),
+  });
+};
+const slim = indentTemplate('slim');
+const haml = indentTemplate('haml');
 
 /** Razor: @code / @functions blocks are C#; the rest is markup with @if blocks. */
 const razor: Handler = async (path, text, ctx) => {
@@ -208,7 +221,7 @@ const fileOnly: Handler = async (path, text) => {
 const HANDLERS: Record<string, Handler> = {
   typescript: ts, tsx: ts, javascript: ts, jsx: ts,
   swift: treesitter, python: treesitter, go: treesitter, java: treesitter, kotlin: treesitter, c_sharp: treesitter, rust: treesitter, php: treesitter, lua: treesitter, ruby: treesitter,
-  html, vue, svelte, erb, razor, jsp,
+  html, vue, svelte, erb, slim, haml, razor, jsp,
   xaml: xmlScreen('xaml', extractXamlScreen), fxml: xmlScreen('fxml', extractFxmlScreen), qtui: xmlScreen('qtui', extractQtUiScreen), android_layout: xmlScreen('android_layout', extractAndroidLayoutScreen),
   gdscript, sql,
 };

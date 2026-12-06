@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 // Generic tree-sitter symbol extraction, driven by a per-language table.
 // Adding a language = adding one LANGS entry (and a grammar).
 // Two wasm runtimes are in play, chosen per language:
@@ -120,7 +121,10 @@ export async function parserFor(grammar: string, runtime: 'modern' | 'legacy' = 
       })();
       const m = await modernReady;
       const mp = new m.Parser();
-      mp.setLanguage(await m.Language.load(path.join(MODERN_DIR, `tree-sitter-${grammar}.wasm`)));
+      // Grammars missing from @vscode/tree-sitter-wasm (e.g. html) load from tree-sitter-wasms: the modern runtime
+      // still reads their ABI, and avoids the legacy runtime's scanner crashes (e.g. on `row < Model` in Razor).
+      const own = path.join(MODERN_DIR, `tree-sitter-${grammar}.wasm`);
+      mp.setLanguage(await m.Language.load(fs.existsSync(own) ? own : path.join(WASM_DIR, `tree-sitter-${grammar}.wasm`)));
       p = mp;
     } else {
       legacyReady ??= Parser.init();
