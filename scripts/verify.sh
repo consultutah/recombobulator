@@ -22,6 +22,7 @@ step "typecheck";            npx tsc --noEmit 2>&1 | tee "$EVID/typecheck.log"
 step "unit/behavior tests";  npm test 2>&1 | tee "$EVID/tests.log" | grep -E "^ℹ (pass|fail)" | tee -a "$EVID/summary.log"
 step "index $REPO";          ./bin/rcb.ts index --repo "$REPO" 2>&1 | tee "$EVID/index.log" | tee -a "$EVID/summary.log"
 step "update (expect noop)"; ./bin/rcb.ts update 2>&1 | tee -a "$EVID/summary.log"
+step "cross-repo links (acme fixture, 8 repos)"; node --liftoff-only scripts/link-fixture.ts --into-current-db 2>&1 | tee "$EVID/links.log" | tee -a "$EVID/summary.log"
 step "ontology";             ./bin/rcb.ts ontology | tee -a "$EVID/summary.log"
 if curl -s -m 2 http://127.0.0.1:11434/api/tags >/dev/null; then
   step "embed";              ./bin/rcb.ts embed | tee -a "$EVID/summary.log"

@@ -27,6 +27,7 @@ The DB is served three ways from the same modules: the CLI (`bin/rcb.ts`), an MC
 | `src/purpose/` | Heuristic purposes, pluggable LLM providers (`none`, `ollama:<model>`, `cli:<command>`), resumable `summarize`. |
 | `src/ontology/extract.ts` | Wholesale ontology rebuild (derived data). |
 | `src/search/` | FTS5 keyword, Ollama-embedding semantic, hybrid RRF; read-only SQL. |
+| `src/links/` | Cross-repo links. `extract*.ts`: per-file endpoints (pure functions of path + text + facts). `store.ts`: replace endpoints per file, then `resolveLinks()` (pending endpoints only, bucketed candidates, `match.ts` scores). `query.ts`: the read side (`listLinks`, `repoGraph`, `impactOf`, `trace`). Design: `docs/cross-repo-links.md`. |
 | `src/plan.ts`, `src/source.ts` | `plan_build` context pack; full source from bare clones. |
 | `src/mcp/server.ts` | MCP tools/resources/prompts: thin adapters, no logic. |
 | `src/web/` | `node:http` JSON API + single-file UI (`public/index.html`, Cytoscape). |
@@ -38,12 +39,14 @@ The DB is served three ways from the same modules: the CLI (`bin/rcb.ts`), an MC
 - **MCP stdout is the protocol.** Log to stderr only.
 - **`--liftoff-only`:** tree-sitter-wasms grammars crash V8's optimizing tier on Node 24. `bin/rcb.ts` re-execs with the flag. Any new entry point that parses must do the same.
 - **The HTML scanner crashes on non-spec tags.** Always parse through `neutralizeTags()`, and call `resetParser()` after any parse error.
+- **Links are derived, endpoints are owned:** endpoints belong to a file and are replaced with it; links cascade from endpoints. Never write links outside `resolveLinks()`. Bump `LINKS_VERSION` when an extractor changes and `MATCH_VERSION` when a matcher changes. Env endpoints store names only, never values.
 - **Read-only surfaces stay read-only:** `query_sql` and the UI open the DB read-only. `update_index` is the only MCP tool that writes.
 
 ## Extending
 - **New language:** add to `EXT_LANG` and `HANDLERS` in `src/parse/index.ts`. For tree-sitter, add a `LANGS` entry (node types for classes/functions/members). Add a parser test in `test/parsers.test.ts`.
 - **New UI framework:** write `src/screens/<fw>.ts` returning `ScreenFact[]` and call it from the handler. Conditions go through `cond()`/`negate()` in `src/parse/util.ts`.
 - **New MCP tool:** register it in `buildServer()` with a zod input schema, keep logic in a module, and add a call to `scripts/mcp-smoke.ts`.
+- **New link pattern:** add it to the extractor for its kind in `src/links/extract-*.ts`, add a file to the acme fixture (`test/support/link-fixture.ts`) and an assertion in `test/links.test.ts`, then bump `LINKS_VERSION`.
 - **New table/column:** edit `schema.sql`. For existing DBs, add to `ADDED_COLUMNS`.
 
 ## Verify (required before commit)

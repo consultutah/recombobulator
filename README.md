@@ -8,6 +8,7 @@ Written for agents as well as people: read [AGENTS.md](AGENTS.md) for architectu
 - `entries`: one row per **repo, file, class, function or method**: `indexed_at`, `repo_uri`, `file_path`, `class_name`, `symbol_name` (any of the last three may be NULL), `purpose`, plus `purpose_source` (`llm|docstring|heuristic|github`) and `purpose_model`.
 - `screens`, `fields`, `field_conditions`: every UI screen (web templates, SPA components, desktop and mobile toolkits; see Coverage), its input controls, and what shows, hides, disables, requires or makes each field read-only (expression, state it depends on, how it was found).
 - `terms`, `term_senses`, `term_relations`: the ontology. A term whose attribute sets differ between parts of the system is flagged `has_variation`.
+- `link_endpoints`, `links`: **cross-repo links**. Each endpoint is one fact in one file (a route served, an HTTP call, a package published or depended on, a table defined or queried, a topic produced or consumed, an env var or service name, a copied function body). Each link pairs endpoints in two repos with a kind, a confidence, a reason, and file/line/snippet evidence on both sides. See [docs/cross-repo-links.md](docs/cross-repo-links.md).
 - `repos.indexed_sha` plus per-file blob shas drive incremental updates.
 
 ## Setup (once)
@@ -33,6 +34,9 @@ All commands: `./bin/rcb.ts <command>` (or `npm run rcb -- <command>`).
 | Ontology (add `--provider` for LLM meanings) | `./bin/rcb.ts ontology` |
 | Search | `./bin/rcb.ts search "reminder notification" [--mode hybrid\|keyword\|semantic]` |
 | Plan a build (context pack) | `./bin/rcb.ts plan "customer portal to pay invoices" [--provider ...]` |
+| Cross-repo links | `./bin/rcb.ts links [--repo crm] [--kind http] [--min 0.6]`, `links --graph`, `links --counts` |
+| What breaks elsewhere if this changes | `./bin/rcb.ts impact shop-api "POST /api/orders"` (or a handler, table, topic, env var, package) |
+| Follow a screen across repos | `./bin/rcb.ts trace Checkout` (screen → API call → route/handler → tables/messages → other repos) |
 | Status / read-only SQL | `./bin/rcb.ts status`, `./bin/rcb.ts sql "select kind, count(*) from entries group by 1"` |
 | **Web UI** | `./bin/rcb.ts ui` then open http://127.0.0.1:4777 (Ctrl-C to stop) |
 | **MCP (stdio)** | `./bin/rcb.ts mcp` |
@@ -163,14 +167,30 @@ Add to `~/.cursor/mcp.json` (or the project's `.cursor/mcp.json`):
   }
 }
 ```
-Tools: `plan_build` (start here), `search_code`, `get_source`, `file_outline`, `list_repos`, `list_screens`, `get_screen`, `field_rules_for`, `ontology_lookup`, `list_term_variations`, `recent_changes`, `query_sql`, `update_index`. Resource `rcb://schema`. Prompt `build_from_existing`.
+Tools: `plan_build` (start here), `search_code`, `cross_repo_links`, `impact_of`, `trace`, `get_source`, `file_outline`, `list_repos`, `list_screens`, `get_screen`, `field_rules_for`, `ontology_lookup`, `list_term_variations`, `recent_changes`, `query_sql`, `update_index`. Resource `rcb://schema`. Prompt `build_from_existing`.
 
 How "build a new app" works: `plan_build` takes a goal and returns a context pack: the relevant existing code with source, screens and field rules to mirror, and domain terms (⚠ where meaning varies). The calling agent builds from that using its own knowledge for the gaps. The tool does not generate the app itself. Add `draft: true` to also get a plan from the local LLM.
 
+## Cross-repo links
+Links are detected while indexing, with no extra command. Each file's endpoints are replaced with the file, and links are a join over endpoints with cascade deletes. After each repo pass only *pending* endpoints (new or changed files) are matched, so an update re-resolves just the links touching changed files. Reruns are idempotent (`UNIQUE(from, to, kind)`).
+
+| Kind | Provider → consumer | Matched by |
+| --- | --- | --- |
+| `package` | repo that publishes a package (npm/workspaces, gemspec, pyproject/setup, csproj PackageId, pom, Package.swift, go.mod) → repo that depends on it (also git URLs, ProjectReference, Gradle deps, submodules) | package name or `repo:owner/name` |
+| `http` | server route (Express/Nest/Next/Rails/Django/Flask/FastAPI/Spring/ASP.NET…) → client call (fetch, axios, HttpClient, RestTemplate/WebClient, Retrofit/Refit/Feign, Net::HTTP/Faraday, URLSession, Go http) | method + path with params normalized to `{}`, base URLs stripped |
+| `contract` | OpenAPI / protobuf / GraphQL / JSON Schema definition → its implementer or client | operation, service, root field or `$id` |
+| `rpc` | gRPC service implementation → gRPC client | service name |
+| `data` | table definition (SQL DDL, migrations, Prisma, DDL in code strings) → queries/ORM models in other repos; detail lists columns only one side has | singular table term (shared with the ontology) |
+| `message` | producer → consumer: Kafka, SQS/SNS, RabbitMQ, Redis pub/sub, NestJS microservices | topic/queue/channel |
+| `config` | Compose/K8s service or `.env` → code that reads the env var or calls `http://service` | env var **name** (values never stored) or service name |
+| `copy` | function bodies copied between repos | exact normalized hash, else MinHash Jaccard ≥ 0.8 |
+
+Self-served calls stay local: a call whose own repo has a matching route, and a query on a table its own repo defines, are not linked elsewhere. Absolute URLs to public hosts link only when the host names the provider repo. Matcher changes bump `MATCH_VERSION` (recomputes links from stored endpoints). Extractor changes bump `LINKS_VERSION` (re-extracts each repo on its next update). Demo DB with all eight kinds: `node --liftoff-only scripts/link-fixture.ts`, then `RCB_DB=data/fixtures/links.db ./bin/rcb.ts ui` → **Links** tab.
+
 ## Verify
 ```bash
-npm run typecheck && npm test      # 39 tests: parsers, every toolkit, providers (mock wire servers), 50k-line files
-scripts/verify.sh [repo]           # isolated end to end: index, update, ontology, embed, MCP smoke, UI check
+npm run typecheck && npm test      # 49 tests: parsers, every toolkit, providers (mock wire servers), 50k-line files, cross-repo links
+scripts/verify.sh [repo]           # isolated end to end: index (+ the 8-repo link fixture), update, ontology, embed, MCP smoke, UI check
 ```
 
 ## Honest gaps
@@ -179,7 +199,7 @@ scripts/verify.sh [repo]           # isolated end to end: index, update, ontolog
 - **Screens:** see Coverage for what is and isn't covered. Visibility set inside arbitrary event handlers is only captured for the toggle calls listed there.
 - **Languages:** GDScript still uses line regexes. Objective-C, C/C++, Scala and Dart files are listed but get no symbols.
 - **Skipped on purpose (never for size):** binaries always. Vendored code, generated output, minified bundles and lockfiles are skipped by default. Each skip is logged with its reason in `skipped_files`, and `--include` brings them back (see Large files).
-- **No cross-repo call graph.** Relations are type references between ontology terms only.
+- **Cross-repo links are pattern-based.** Client calls, env reads and message topics come from regexes over source, not data flow, so a URL built across several functions, or a topic held in a config file, is missed. Gradle has no "publishes" side yet. Webhooks are matched only as ordinary HTTP routes. Socket.io/WebSocket events aren't extracted. OpenAPI paths match a server route only after the spec's `servers` prefix is applied. Two repos that both query a table neither defines get low-confidence `uses↔uses` links, which can be n×m between unrelated apps.
 - **Incremental updates diff the default branch only.** Branches, PRs, force-pushes that drop `indexed_sha` (falls back to a full pass) and renames (treated as delete + add) are basic.
 - **Two tree-sitter runtimes.** Ruby, Python, C#, Java and HTML use the bundled runtime in `@vscode/tree-sitter-wasm`. Swift, Kotlin, Go, Rust, PHP and Lua still use web-tree-sitter 0.20.8 + tree-sitter-wasms, which crashes V8's optimizing tier on Node 24, so Node runs with `--liftoff-only` (`bin/rcb.ts` handles this).
 - **UI checks are automated:** `scripts/verify.sh` drives the UI with Playwright and saves screenshots to `evidence/`. There are no visual regression baselines.

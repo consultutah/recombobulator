@@ -40,6 +40,20 @@ check('query_sql rejects writes', Boolean((bad as { isError?: boolean }).isError
 const plan = firstText(await client.callTool({ name: 'plan_build', arguments: { goal: 'customer portal to view and pay invoices', limit: 5 } }));
 check('plan_build', plan.includes('# Context pack') && plan.includes('```'), `${plan.length} chars, ${plan.split('\n').length} lines`);
 
+// Cross-repo links. verify.sh indexes the acme link fixture alongside the main repo, so every kind should be present.
+const counts = JSON.parse(firstText(await client.callTool({ name: 'cross_repo_links', arguments: { view: 'counts' } }))) as { links: Array<{ kind: string; n: number }> };
+check('cross_repo_links (counts)', Array.isArray(counts.links), counts.links.map((k) => `${k.kind} ${k.n}`).join(', ') || 'no links in this DB');
+const graph = JSON.parse(firstText(await client.callTool({ name: 'cross_repo_links', arguments: { view: 'graph', min_confidence: 0.5 } }))) as { edges: Array<{ from: string; to: string; kind: string; links: number }> };
+const links = JSON.parse(firstText(await client.callTool({ name: 'cross_repo_links', arguments: { kind: 'http', limit: 5 } }))) as Array<{ from: { repo: string; file: string; line: number; key: string }; to: { repo: string; file: string; line: number; snippet: string } }>;
+if (counts.links.length) {
+  check('cross_repo_links (graph+evidence)', graph.edges.length > 0 && links.every((l) => l.to.file && l.to.line > 0), `${graph.edges.length} repo edges; e.g. ${links[0] ? `${links[0].from.key} -> ${links[0].to.file}:${links[0].to.line} ${links[0].to.snippet}` : '-'}`);
+  const l = links[0]!;
+  const impact = JSON.parse(firstText(await client.callTool({ name: 'impact_of', arguments: { repo: l.from.repo, target: l.from.key.replace(/^http:/, '') } }))) as { affected: unknown[]; repos_affected: Record<string, number> };
+  check('impact_of', impact.affected.length > 0, `${l.from.key}: ${JSON.stringify(impact.repos_affected)}`);
+  const tr = JSON.parse(firstText(await client.callTool({ name: 'trace', arguments: { screen: 'Checkout' } }))) as { steps?: unknown[]; text?: string; error?: string };
+  check('trace', (tr.steps?.length ?? 0) > 1, (tr.text ?? tr.error ?? '').split('\n').slice(0, 4).join(' / '));
+}
+
 const prompts = await client.listPrompts();
 check('prompts/list', prompts.prompts.some((p) => p.name === 'build_from_existing'), prompts.prompts.map((p) => p.name).join(', '));
 await client.close();

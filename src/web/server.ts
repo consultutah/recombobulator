@@ -1,4 +1,5 @@
 // Local web UI + JSON API (127.0.0.1 only). Same modules as the CLI and MCP; no extra state.
+import { listLinks, repoGraph } from '../links/query.ts';
 import http from 'node:http';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -108,13 +109,15 @@ export async function startUi(port: number): Promise<http.Server> {
       if (url.pathname === '/vendor/cytoscape.min.js') return send(res, 200, fs.readFileSync(CYTOSCAPE), 'text/javascript');
       if (url.pathname === '/api/stats') return send(res, 200, {
         app: APP_NAME,
-        counts: Object.fromEntries(['repos', 'files', 'entries', 'screens', 'fields', 'field_conditions', 'terms', 'term_relations', 'embeddings'].map((t) => [t, Number(get(db, `SELECT count(*) n FROM ${t}`)?.n)])),
+        counts: Object.fromEntries(['repos', 'files', 'entries', 'screens', 'fields', 'field_conditions', 'terms', 'term_relations', 'embeddings', 'links'].map((t) => [t, Number(get(db, `SELECT count(*) n FROM ${t}`)?.n)])),
         variations: Number(get(db, 'SELECT count(*) n FROM terms WHERE has_variation = 1')?.n),
         repos: all(db, 'SELECT uri FROM repos ORDER BY uri').map((r) => r.uri),
         lastRun: get(db, 'SELECT command, finished_at, status FROM runs ORDER BY id DESC LIMIT 1') ?? null,
       });
       const tm = url.pathname.match(/^\/api\/table\/(\w+)$/);
       if (tm) return send(res, 200, table(db, tm[1]!, p));
+      if (url.pathname === '/api/linkgraph') return send(res, 200, repoGraph(db, { kind: p.get('kind') || undefined, minConfidence: Number(p.get('min') ?? 0) }));
+      if (url.pathname === '/api/links') return send(res, 200, listLinks(db, { repo: p.get('repo') || undefined, from: p.get('from') || undefined, to: p.get('to') || undefined, kind: p.get('kind') || undefined, minConfidence: Number(p.get('min') ?? 0), q: p.get('q') || undefined, limit: Math.min(Number(p.get('limit') ?? 500), 2000) }));
       if (url.pathname === '/api/graph') return send(res, 200, graph(db, p));
       if (url.pathname === '/api/screen') return send(res, 200, screenDetail(db, p.get('key') ?? ''));
       if (url.pathname === '/api/term') return send(res, 200, termDetail(db, p.get('term') ?? ''));

@@ -8,3 +8,4 @@
 | Ontology and term variations | [ontology.md](ontology.md) | `list_term_variations` rows with ≥2 senses |
 | MCP server | [mcp.md](mcp.md) | `scripts/mcp-smoke.ts` all PASS |
 | Web UI | [web-ui.md](web-ui.md) | `scripts/ui-check.ts` all PASS |
+| Cross-repo links | [cross-repo-links.md](cross-repo-links.md) | `node --test test/links.test.ts` + `rcb links --counts` on the acme fixture (all 8 kinds) |

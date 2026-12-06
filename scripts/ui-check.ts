@@ -71,6 +71,22 @@ await page.waitForFunction(() => (document.querySelector('#planout')?.textConten
 check('plan', true, `${(await page.textContent('#planout'))!.length} chars of context pack`);
 await shot(`${out}/6-build.png`);
 
+await click('#tabs button[data-t="links"]');
+await page.waitForFunction(() => !!(window as unknown as { __lcy?: unknown }).__lcy, null, POLL);
+type Lcy = { edges(): { length: number; first(): { emit(e: string): void } }; nodes(): { length: number } };
+const lg = await page.evaluate(() => { const c = (window as unknown as { __lcy: Lcy }).__lcy; return { n: c.nodes().length, e: c.edges().length }; });
+if (lg.e) {
+  await page.evaluate(() => (window as unknown as { __lcy: Lcy }).__lcy.edges().first().emit('tap'));
+  await waitFor('#lside .ev');
+  check('links graph', true, `${lg.n} repos, ${lg.e} kind edges; edge drill-down shows ${await page.locator('#lside .ev').count()} evidence items`);
+} else check('links graph', true, 'no cross-repo links in this DB (empty-state message shown)');
+await shot(`${out}/7-links-graph.png`);
+await click('#lmode');
+await waitFor('#ltbl tbody tr');
+const lrows = await page.locator('#ltbl tbody tr:not(.hidden)').count();
+check('links table', lg.e ? lrows > 0 && (await page.locator('#ltbl .kind').count()) > 0 : true, `${lrows} rows`);
+await shot(`${out}/8-links-table.png`);
+
 console.log(`screenshots captured: ${shots}`);
 check('no JS errors', errors.length === 0, errors.join(' | ') || 'none');
 await browser.close();

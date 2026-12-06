@@ -22,10 +22,15 @@ td{max-width:420px;overflow:hidden;text-overflow:ellipsis}tr:hover td{background
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px}.card h3{margin:0 0 6px;font-size:15px}.dim{color:var(--dim)}
 .warn{color:var(--warn)}pre{background:#0b0d12;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;font-size:12px;white-space:pre-wrap}
 a{color:var(--acc);cursor:pointer;text-decoration:none}
+#lcy{height:calc(100vh - 150px);border:1px solid var(--line);border-radius:8px;background:#0b0d12}
+.kind{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600;color:#0b0d12}
+.legend .kind{margin-right:4px;cursor:pointer}.legend .kind.off{opacity:.3}
+.ev{border-left:3px solid var(--line);padding:4px 8px;margin:6px 0}.ev code{font-size:12px;color:#cfd5e3;white-space:pre-wrap;word-break:break-all}
+#ltbl td{max-width:360px}#ltbl td code{font-size:12px;white-space:pre-wrap;word-break:break-all}
 </style></head>
 <body>
 <header><h1 id="appname">recombobulator</h1>
-<nav id="tabs"><button data-t="graph" class="on">Graph</button><button data-t="tables">Tables</button><button data-t="screens">Screens</button><button data-t="ontology">Ontology</button><button data-t="build">Search &amp; Build</button></nav>
+<nav id="tabs"><button data-t="graph" class="on">Graph</button><button data-t="links">Links</button><button data-t="tables">Tables</button><button data-t="screens">Screens</button><button data-t="ontology">Ontology</button><button data-t="build">Search &amp; Build</button></nav>
 <span class="stats" id="stats"></span></header>
 <main>
 <section id="t-graph"><div class="row">
@@ -41,6 +46,16 @@ a{color:var(--acc);cursor:pointer;text-decoration:none}
   <div class="tablewrap"><table id="tbl"></table></div></section>
 
 <section id="t-screens" class="hidden"><div class="split split-wide"><div><div class="row"><input id="sq" placeholder="filter screens…" size="30"><select id="srepo"><option value="">all repos</option></select></div><div class="tablewrap"><table id="stbl"></table></div></div><div class="side" id="sside"><span class="dim">Pick a screen to see its fields and what shows, hides, or disables each one.</span></div></div></section>
+
+<section id="t-links" class="hidden"><div class="row">
+  <button class="act" id="lmode" data-m="graph">Show table</button>
+  <select id="lkind"><option value="">all kinds</option></select>
+  <select id="lrepo"><option value="">all repos</option></select>
+  <label class="dim">min confidence <input id="lmin" type="number" min="0" max="1" step="0.05" value="0.5" style="width:70px"></label>
+  <input id="lq" placeholder="filter key / file / snippet (table)" size="30">
+  <span class="legend" id="llegend"></span></div>
+  <div id="lgraphwrap" class="split"><div id="lcy"></div><div class="side" id="lside"><span class="dim">Repos linked by dependencies, HTTP calls, contracts, shared tables, messages, config and copied code. Click an edge for its evidence, or a repo for everything touching it.</span></div></div>
+  <div id="ltablewrap" class="hidden"><div class="tablewrap"><table id="ltbl"></table></div></div></section>
 
 <section id="t-ontology" class="hidden"><div class="row"><label><input type="checkbox" id="onlyvar" checked> only terms whose meaning varies</label><input id="oq" placeholder="term…"></div><div id="olist"></div></section>
 
@@ -61,7 +76,7 @@ const badge = (effect, text) => `<span class="badge b-${effect}">${esc(effect)}$
 document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('main > section').forEach((s) => s.classList.toggle('hidden', s.id !== 't-' + b.dataset.t));
-  ({ tables: loadTable, screens: loadScreens, ontology: loadOntology })[b.dataset.t]?.();
+  ({ tables: loadTable, screens: loadScreens, ontology: loadOntology, links: loadLinks })[b.dataset.t]?.();
 });
 
 let stats;
@@ -69,9 +84,10 @@ async function init() {
   stats = await api('/api/stats');
   document.title = $('#appname').textContent = stats.app;
   const c = stats.counts;
-  $('#stats').textContent = `${c.repos} repos · ${c.entries} entries · ${c.screens} screens · ${c.fields} fields · ${c.terms} terms (${stats.variations} vary)`;
-  for (const sel of ['#grepo', '#trepo', '#srepo']) for (const r of stats.repos) $(sel).insertAdjacentHTML('beforeend', `<option value="${esc(r)}">${esc(short(r))}</option>`);
+  $('#stats').textContent = `${c.repos} repos · ${c.links} cross-repo links · ${c.entries} entries · ${c.screens} screens · ${c.fields} fields · ${c.terms} terms (${stats.variations} vary)`;
+  for (const sel of ['#grepo', '#trepo', '#srepo', '#lrepo']) for (const r of stats.repos) $(sel).insertAdjacentHTML('beforeend', `<option value="${esc(r)}">${esc(short(r))}</option>`);
   loadGraph();
+  if (location.hash.startsWith('#links')) { document.querySelector('#tabs button[data-t="links"]').click(); if (location.hash === '#links-table') $('#lmode').click(); }
 }
 
 // ---------- Graph ----------
@@ -160,5 +176,84 @@ $('#qgo').onclick = async () => {
 };
 $('#q').onkeydown = (e) => e.key === 'Enter' && $('#qgo').click();
 $('#plango').onclick = async () => { $('#planout').classList.remove('hidden'); $('#planout').textContent = 'Building context…'; $('#planout').textContent = (await api(`/api/plan?goal=${encodeURIComponent($('#goal').value)}`)).markdown; };
+// ---------- Cross-repo links ----------
+const KIND_COLORS = { package: '#7aa2ff', http: '#5ad19a', contract: '#c6a6ff', rpc: '#e8c46a', data: '#ff8a5c', message: '#f06292', config: '#4dd0e1', copy: '#8a93a6' };
+const kindBadge = (k) => `<span class="kind" style="background:${KIND_COLORS[k] ?? '#888'}">${esc(k)}</span>`;
+const evLoc = (e) => `<b>${esc(short(e.repo))}</b>:${esc(e.file || '(repo)')}${e.line ? ':' + e.line : ''}`;
+const srcLink = (e) => e.symbol ? ` <a data-src="${esc(e.symbol)}">source</a>` : '';
+const evHtml = (l) => `<div class="ev" style="border-color:${KIND_COLORS[l.kind]}">${kindBadge(l.kind)} <span class="dim">${l.confidence.toFixed(2)} · ${esc(l.reason)}</span>
+  <div>${evLoc(l.from)} <span class="dim">${esc(l.from.role)}</span>${srcLink(l.from)}<br><code>${esc(l.from.snippet || l.from.key)}</code></div>
+  <div>→ ${evLoc(l.to)} <span class="dim">${esc(l.to.role)}</span>${srcLink(l.to)}<br><code>${esc(l.to.snippet || l.to.key)}</code></div>
+  ${l.detail?.only_from?.length || l.detail?.only_to?.length ? `<div class="warn">columns differ: only in ${esc(short(l.from.repo))}: ${esc((l.detail.only_from ?? []).join(', ') || '—')}; only in ${esc(short(l.to.repo))}: ${esc((l.detail.only_to ?? []).join(', ') || '—')}</div>` : ''}<pre class="hidden"></pre></div>`;
+function wireSource(root) {
+  root.querySelectorAll('a[data-src]').forEach((a) => a.onclick = async () => {
+    const box = a.closest('.ev') ?? a.closest('tr').nextElementSibling;
+    const pre = box?.querySelector('pre');
+    if (!pre) return;
+    if (!pre.classList.contains('hidden') && pre.dataset.k === a.dataset.src) { pre.classList.add('hidden'); box.tagName === 'TR' && box.classList.add('hidden'); return; }
+    const s = await api(`/api/source?key=${encodeURIComponent(a.dataset.src)}`);
+    pre.dataset.k = a.dataset.src; pre.textContent = s.code ?? s.text ?? JSON.stringify(s, null, 1); pre.classList.remove('hidden');
+    if (box.tagName === 'TR') box.classList.remove('hidden');
+  });
+}
+const lparams = () => `kind=${encodeURIComponent($('#lkind').value)}&min=${encodeURIComponent($('#lmin').value || 0)}`;
+let lcy, lkindsLoaded = false;
+const hiddenKinds = new Set();
+async function loadLinks() { $('#lmode').dataset.m === 'graph' ? await loadLinkGraph() : await loadLinkTable(); }
+async function loadLinkGraph() {
+  const g = await api(`/api/linkgraph?${lparams()}`);
+  if (!lkindsLoaded) { for (const k of g.kinds) $('#lkind').insertAdjacentHTML('beforeend', `<option value="${k.kind}">${k.kind} (${k.links})</option>`); lkindsLoaded = true; }
+  $('#llegend').innerHTML = Object.keys(KIND_COLORS).map((k) => `<span class="kind${hiddenKinds.has(k) ? ' off' : ''}" data-k="${k}" style="background:${KIND_COLORS[k]}">${k}</span>`).join('');
+  $('#llegend').querySelectorAll('.kind').forEach((el) => el.onclick = () => { hiddenKinds.has(el.dataset.k) ? hiddenKinds.delete(el.dataset.k) : hiddenKinds.add(el.dataset.k); loadLinkGraph(); });
+  const rsel = $('#lrepo').value;
+  const edges = g.edges.filter((e) => !hiddenKinds.has(e.kind) && (!rsel || e.from === rsel || e.to === rsel));
+  const used = new Set(edges.flatMap((e) => [e.from, e.to]));
+  const deg = {}; for (const e of edges) { deg[e.from] = (deg[e.from] ?? 0) + e.links; deg[e.to] = (deg[e.to] ?? 0) + e.links; }
+  const nodes = g.repos.filter((r) => used.has(r.uri)).map((r) => ({ data: { id: r.uri, label: r.name, size: 18 + Math.min(30, Math.sqrt(deg[r.uri] ?? 1) * 4), endpoints: r.endpoints } }));
+  const els = [...nodes, ...edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, kind: e.kind, links: e.links, conf: e.maxConfidence, label: `${e.kind} ${e.links}`, width: 1.5 + Math.min(6, Math.log2(1 + e.links)) } }))];
+  lcy?.destroy();
+  lcy = cytoscape({
+    container: $('#lcy'), elements: els, minZoom: 0.2, maxZoom: 2.5,
+    style: [
+      { selector: 'node', style: { 'background-color': '#7aa2ff', label: 'data(label)', color: '#e6e8ee', 'font-size': 11, width: 'data(size)', height: 'data(size)', 'text-valign': 'bottom', 'text-margin-y': 4, 'text-outline-color': '#0b0d12', 'text-outline-width': 2 } },
+      { selector: 'edge', style: { width: 'data(width)', 'line-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-color': (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: (e) => KIND_COLORS[e.data('kind')] ?? '#888', 'text-rotation': 'autorotate', 'text-background-color': '#0b0d12', 'text-background-opacity': 0.8, 'text-background-padding': 1, opacity: (e) => 0.45 + 0.55 * e.data('conf') } },
+      { selector: ':selected', style: { 'border-width': 3, 'border-color': '#fff', 'line-style': 'dashed' } },
+    ],
+    layout: { name: 'cose', animate: false, nodeRepulsion: 40000, idealEdgeLength: 140, edgeElasticity: 60, numIter: 1500, padding: 30 },
+  });
+  window.__lcy = lcy; // handle for scripts/ui-check.ts
+  if (!nodes.length) $('#lside').innerHTML = '<span class="dim">No cross-repo links at this confidence. Lower the minimum or index more repos.</span>';
+  lcy.on('tap', 'edge', async (e) => {
+    const d = e.target.data();
+    const ls = await api(`/api/links?from=${encodeURIComponent(d.source)}&to=${encodeURIComponent(d.target)}&kind=${d.kind}&min=${$('#lmin').value || 0}&limit=200`);
+    $('#lside').innerHTML = `<h3>${esc(short(d.source))} → ${esc(short(d.target))}</h3><div>${kindBadge(d.kind)} ${d.links} link(s), max confidence ${d.conf.toFixed(2)}</div>${ls.map(evHtml).join('')}`;
+    wireSource($('#lside'));
+  });
+  lcy.on('tap', 'node', async (e) => {
+    const d = e.target.data();
+    const ls = await api(`/api/links?repo=${encodeURIComponent(d.id)}&${lparams()}&limit=200`);
+    const byKind = {}; for (const l of ls) byKind[l.kind] = (byKind[l.kind] ?? 0) + 1;
+    $('#lside').innerHTML = `<h3>${esc(d.label)}</h3><div class="dim">${esc(d.id)} · ${d.endpoints} link endpoints</div><div>${Object.entries(byKind).map(([k, n]) => kindBadge(k) + ' ' + n).join(' &nbsp;')}</div>${ls.slice(0, 60).map(evHtml).join('')}`;
+    wireSource($('#lside'));
+  });
+}
+async function loadLinkTable() {
+  const rows = await api(`/api/links?${lparams()}&repo=${encodeURIComponent($('#lrepo').value)}&q=${encodeURIComponent($('#lq').value)}&limit=1000`);
+  $('#ltbl').innerHTML = !rows.length ? '<tbody><tr><td class="dim">No links match.</td></tr></tbody>' : `<thead><tr><th>kind</th><th>conf</th><th>from (provider)</th><th>to (consumer)</th><th>key</th><th>why</th></tr></thead><tbody>` + rows.map((l) => `<tr>
+    <td>${kindBadge(l.kind)}</td><td>${l.confidence.toFixed(2)}</td>
+    <td>${evLoc(l.from)}${srcLink(l.from)}<br><code>${esc(l.from.snippet)}</code></td>
+    <td>${evLoc(l.to)}${srcLink(l.to)}<br><code>${esc(l.to.snippet)}</code></td>
+    <td><code>${esc(l.from.key.startsWith('copy:') ? 'copied code' : l.from.key)}</code></td><td class="dim">${esc(l.reason)}</td></tr><tr class="hidden"><td colspan="6"><pre></pre></td></tr>`).join('') + '</tbody>';
+  wireSource($('#ltbl'));
+}
+$('#lmode').onclick = () => {
+  const toTable = $('#lmode').dataset.m === 'graph';
+  $('#lmode').dataset.m = toTable ? 'table' : 'graph'; $('#lmode').textContent = toTable ? 'Show graph' : 'Show table';
+  $('#lgraphwrap').classList.toggle('hidden', toTable); $('#ltablewrap').classList.toggle('hidden', !toTable);
+  loadLinks();
+};
+for (const id of ['#lkind', '#lrepo', '#lmin']) $(id).onchange = loadLinks;
+$('#lq').oninput = () => { clearTimeout(window.__lqT); window.__lqT = setTimeout(loadLinks, 250); };
+
 init().catch((e) => { $('#stats').textContent = 'Error: ' + e.message; });
 </script></body></html>
