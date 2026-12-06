@@ -13,7 +13,6 @@ export const REPOS_DIR = process.env.RCB_REPOS_DIR ?? path.join(DATA_DIR, 'repos
 export const DB_PATH = process.env.RCB_DB ?? path.join(DATA_DIR, `${APP_NAME}.db`);
 
 export const OLLAMA_URL = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
-export const DEFAULT_EMBED_MODEL = process.env.RCB_EMBED_MODEL ?? 'embeddinggemma';
 export const DEFAULT_UI_PORT = Number(process.env.RCB_PORT ?? 4777);
 
 /** Files larger than this are listed but not parsed. Also the partial-clone blob filter. */

@@ -3,7 +3,8 @@
 // attribute sets barely overlap across contexts, the term means different things in different places:
 // that is a variation. Rebuilt wholesale on every run (derived data, so idempotent by construction).
 import { all, type DB, nowIso, tx } from '../db/db.ts';
-import { parseJsonObject, type LlmProvider } from '../purpose/providers.ts';
+import type { Llm } from '../llm/client.ts';
+import { parseJsonObject } from '../llm/json.ts';
 import { words } from '../parse/util.ts';
 
 const ROLE_SUFFIX: Array<[RegExp, Role]> = [
@@ -47,7 +48,7 @@ interface Sense { term: string; context: string; role: Role; spellings: Set<stri
 
 export interface OntologyStats { terms: number; senses: number; relations: number; variations: number; llmMeanings: number; ms: number }
 
-export async function buildOntology(db: DB, opts: { llm?: LlmProvider | null; log?: (m: string) => void; maxLlmTerms?: number } = {}): Promise<OntologyStats> {
+export async function buildOntology(db: DB, opts: { llm?: Llm | null; log?: (m: string) => void; maxLlmTerms?: number } = {}): Promise<OntologyStats> {
   const t0 = Date.now();
   const senses = new Map<string, Sense>();
   const repoName = (uri: string) => uri.split('/').pop()!;
@@ -115,7 +116,7 @@ export async function buildOntology(db: DB, opts: { llm?: LlmProvider | null; lo
     for (const r of targets) {
       const prompt = `A domain term appears in several parts of a software system with different attribute sets.\nTerm: "${r.term}"\n${r.ss.map((s) => `- context "${s.context}" (${s.role}), names ${[...s.spellings].join('/')}: attributes ${[...s.attributes].slice(0, 25).join(', ')}`).join('\n')}\nReturn only JSON: {"summary": "<one or two sentences on how the meaning differs and the risk of conflating them>", "contexts": {"<context>": "<one-sentence meaning in that context>"}}`;
       try {
-        const out = parseJsonObject(await opts.llm.complete(prompt, { json: true }));
+        const out = parseJsonObject(await opts.llm.complete(prompt, { json: true, kind: 'ontology' }));
         if (out && typeof out.summary === 'string') meanings.set(r.term, { summary: out.summary, perContext: (out.contexts as Record<string, string>) ?? {} });
         opts.log?.(`  meaning: ${r.term}`);
       } catch (e) { opts.log?.(`  ! ${r.term}: ${(e as Error).message}`); }

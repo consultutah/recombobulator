@@ -168,3 +168,29 @@ CREATE TABLE IF NOT EXISTS runs (
   status      TEXT NOT NULL,                  -- running | ok | failed
   stats       TEXT
 );
+
+-- LLM prompt cache: key = sha256(provider, options, prompt). Identical prompts are never billed twice.
+CREATE TABLE IF NOT EXISTS llm_cache (
+  key         TEXT PRIMARY KEY,
+  provider    TEXT NOT NULL,
+  kind        TEXT,
+  response    TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+
+-- One row per LLM/embedding call (or cache hit): the per-run token and cost log.
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id            INTEGER PRIMARY KEY,
+  run_id        INTEGER,
+  at            TEXT NOT NULL,
+  provider      TEXT NOT NULL,
+  kind          TEXT,
+  cached        INTEGER NOT NULL DEFAULT 0,
+  input_tokens  INTEGER,
+  output_tokens INTEGER,
+  cost_usd      REAL,
+  ms            INTEGER,
+  retries       INTEGER,
+  status        TEXT
+);
+CREATE INDEX IF NOT EXISTS llm_calls_run ON llm_calls(run_id);

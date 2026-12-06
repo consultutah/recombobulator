@@ -1,7 +1,7 @@
 // Keyword (FTS5/BM25), semantic (cosine over embeddings), and hybrid (reciprocal-rank fusion) search.
-import { DEFAULT_EMBED_MODEL } from '../config.ts';
-import { all, type DB } from '../db/db.ts';
-import { dot, embed, toVec } from './embed.ts';
+import { all, type DB, get } from '../db/db.ts';
+import { embedderFrom } from '../llm/client.ts';
+import { dot, toVec } from './embed.ts';
 
 export type SearchMode = 'keyword' | 'semantic' | 'hybrid';
 export interface SearchOpts { mode?: SearchMode; kind?: string; repo?: string; limit?: number }
@@ -37,9 +37,12 @@ export function keywordSearch(db: DB, q: string, opts: SearchOpts = {}): SearchH
 
 export async function semanticSearch(db: DB, q: string, opts: SearchOpts = {}): Promise<SearchHit[]> {
   const f = filters(opts);
-  const rows = all(db, `SELECT ${COLS}, v.vec, v.model FROM embeddings v JOIN entries e ON e.key = v.entry_key WHERE 1=1${f.sql}`, ...f.params);
+  // Vectors from different models are not comparable: search the model most entries were embedded with.
+  const model = get(db, 'SELECT model FROM embeddings GROUP BY model ORDER BY count(*) DESC LIMIT 1')?.model;
+  if (!model) return [];
+  const rows = all(db, `SELECT ${COLS}, v.vec, v.model FROM embeddings v JOIN entries e ON e.key = v.entry_key WHERE v.model = ?${f.sql}`, String(model), ...f.params);
   if (!rows.length) return [];
-  const [qv] = await embed(String(rows[0]!.model ?? DEFAULT_EMBED_MODEL), [q]);
+  const [qv] = await embedderFrom(String(model), { db }).embed([q]);
   return rows
     .map((r) => { const { vec, model: _m, ...rest } = r; return { ...(rest as unknown as SearchHit), score: dot(qv!, toVec(vec as Uint8Array)), matched: ['semantic'] as SearchMode[] }; })
     .sort((a, b) => b.score - a.score)
@@ -51,7 +54,7 @@ export async function search(db: DB, q: string, opts: SearchOpts = {}): Promise<
   const limit = opts.limit ?? 10;
   if (mode === 'keyword') return keywordSearch(db, q, { ...opts, limit });
   let sem: SearchHit[] = [];
-  try { sem = await semanticSearch(db, q, { ...opts, limit: limit * 3 }); } catch { if (mode === 'semantic') throw new Error('semantic search needs Ollama running with the embedding model (rcb embed)'); }
+  try { sem = await semanticSearch(db, q, { ...opts, limit: limit * 3 }); } catch { if (mode === 'semantic') throw new Error('semantic search needs the embedding provider reachable (rcb embed)'); }
   if (mode === 'semantic') return sem.slice(0, limit);
   const kw = keywordSearch(db, q, { ...opts, limit: limit * 3 });
   const fused = new Map<string, SearchHit>();

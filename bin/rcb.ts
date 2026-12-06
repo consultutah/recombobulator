@@ -10,4 +10,10 @@ if (!process.execArgv.includes('--liftoff-only')) {
 }
 
 const { main } = await import('../src/cli.ts');
-await main(process.argv.slice(2));
+try {
+  await main(process.argv.slice(2));
+} catch (e) {
+  process.stderr.write(`rcb: ${(e as Error).message}\n`);
+  if (process.env.RCB_DEBUG) process.stderr.write(`${(e as Error).stack}\n`);
+  process.exit(1);
+}

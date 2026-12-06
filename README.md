@@ -38,7 +38,47 @@ All commands: `./bin/rcb.ts <command>` (or `npm run rcb -- <command>`).
 | **MCP (stdio)** | `./bin/rcb.ts mcp` |
 | MCP over HTTP | `./bin/rcb.ts mcp --http 4778` (endpoint `http://127.0.0.1:4778/mcp`) |
 
-Providers: `none` (default for indexing: docstrings + heuristics), `ollama:<model>`, `cli:<command>` (prompt on stdin, e.g. `cli:claude -p`). Private repos work when `gh` is signed in, since `gh` is the clone credential helper (set per clone, never globally).
+Private repos work when `gh` is signed in, since `gh` is the clone credential helper (set per clone, never globally).
+
+## LLM providers
+
+One interface drives summaries, ontology meanings, plan drafts and embeddings. Pick a backend with `--provider vendor:model`, the `RCB_PROVIDER` env var, or `"provider"` in `recombobulator.config.json` (in that order). Run `./bin/rcb.ts providers` to see every vendor and whether its key is set. Key values are never printed.
+
+| Vendor | Example spec | Key env var | Embeddings |
+|---|---|---|---|
+| Anthropic Claude (Messages API) | `anthropic:claude-haiku-4-5`, `anthropic:claude-sonnet-4-5` | `ANTHROPIC_API_KEY` | no (falls back to Ollama) |
+| OpenAI / ChatGPT models (Chat Completions) | `openai:gpt-5-mini` | `OPENAI_API_KEY` | `openai:text-embedding-3-small` |
+| xAI Grok (OpenAI-compatible, api.x.ai) | `xai:grok-4-fast-non-reasoning` | `XAI_API_KEY` | no |
+| OpenRouter (any slug) | `openrouter:anthropic/claude-haiku-4.5`, `openrouter:meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_API_KEY` | `openrouter:openai/text-embedding-3-small` |
+| Any OpenAI-compatible server (vLLM, LM Studio, Together…) | `compat:<model>` + `RCB_COMPAT_BASE_URL=http://host/v1` | `RCB_COMPAT_API_KEY` (optional) | yes |
+| Local Ollama | `ollama:qwen2.5-coder:3b` | none | `ollama:embeddinggemma` (default) |
+| Any CLI reading stdin | `cli:claude -p` | the CLI's own login | no |
+
+**Add a key and run a live test (one command):**
+
+```sh
+echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env.local     # gitignored; or export it in your shell
+./bin/rcb.ts llm-test --provider anthropic:claude-haiku-4-5
+# → reply (… ms): {"ok": true, ...}
+#   anthropic:claude-haiku-4-5: 1 calls, 0 cached, 0 retries, 0 failed, 31 in / 12 out tokens, $0.0001
+```
+
+Same shape for `openai:…`, `xai:…`, `openrouter:…`. Add `--model openai:text-embedding-3-small` to `llm-test` to check an embedding provider too. Then `./bin/rcb.ts summarize --provider anthropic:claude-haiku-4-5 --limit 300`, or `./bin/rcb.ts embed --provider openai:text-embedding-3-small`.
+
+What every call gets:
+- **Retries**: 429, 5xx and network errors retry with exponential backoff and jitter (up to 5 retries, honoring `Retry-After`). Other 4xx errors fail fast.
+- **Concurrency limit**: 4 in flight by default (1 for Ollama). Change it with `--concurrency N` or `"concurrency"` in the config.
+- **Cache**: identical prompts (keyed by sha256 of provider, options and prompt) come from the `llm_cache` table and are never billed twice. Summaries and embeddings also skip entries whose content hash hasn't changed.
+- **Token and cost log**: one `llm_calls` row per call or cache hit, tied to the run, and a summary line on stderr. Cost uses OpenRouter's reported cost when present, otherwise an approximate price table (`src/llm/pricing.ts`, which you can override with `"pricing"` in the config). Unknown models log tokens with cost `null`. See spend with `./bin/rcb.ts sql "SELECT provider, sum(input_tokens), sum(output_tokens), sum(cost_usd) FROM llm_calls GROUP BY 1"`.
+
+Example `recombobulator.config.json` (keys are rejected here; use the env or `.env.local`):
+
+```json
+{ "provider": "openrouter:anthropic/claude-haiku-4.5", "embed": "ollama:embeddinggemma", "concurrency": 6,
+  "pricing": { "openrouter:some/new-model": [0.5, 1.5] } }
+```
+
+Verified with `test/llm.test.ts`: a local mock server speaks each vendor's wire format (Anthropic Messages; OpenAI-style chat/embeddings for OpenAI, xAI, OpenRouter, compat). The tests check request shape, auth header presence, retries, the concurrency cap, the cache, the cost log and that keys never leak. They also run against live Ollama when it's up. No paid vendor has been called yet: that needs your key.
 
 Updating on a schedule: `./bin/rcb.ts update && ./bin/rcb.ts ontology` from cron or launchd. An update costs about 3 s per repo (mostly the `git fetch`), plus parse time for changed files only.
 
@@ -66,7 +106,7 @@ scripts/verify.sh [repo]           # isolated end to end: index, update, ontolog
 ```
 
 ## Honest gaps
-- **Purposes are mostly heuristic.** On a fresh index, most rows say things like "Updates inventory item on DoseWiseStore". Only the rows you run `summarize` on get LLM purposes (117 of 6,619 in the test index, written by a 3B model, so quality is modest). A bigger model via `cli:claude -p` will be far better; it has not been tried.
+- **Purposes are mostly heuristic.** On a fresh index, most rows say things like "Updates inventory item on DoseWiseStore". Only the rows you run `summarize` on get LLM purposes (117 of 6,619 in the test index, written by a 3B model, so quality is modest). A bigger model (e.g. `--provider anthropic:claude-haiku-4-5` or any OpenRouter slug) should be far better. It has only been verified against the mock until a key is added.
 - **Ontology is name- and attribute-based.** Variation detection compares member names across same-named types. It does not understand semantics, misses variation expressed only in behavior, and can flag unrelated types that share a name. LLM meanings from the 3B model are generic for some terms.
 - **Screens cover:** React/React Native (JSX/TSX), SwiftUI, HTML/Vue/Jinja/Liquid/ERB-style templates. Not covered: Android XML/Compose, Flutter, Angular templates beyond common attributes, UIKit/storyboards, Godot scenes, Qt/WPF/WinForms. Visibility set imperatively inside arbitrary event handlers is not captured, and conditions are recorded as source text, not evaluated.
 - **Languages:** Ruby and GDScript use line regexes, not real grammars. Ruby's tree-sitter grammar crashes. No Objective-C, C/C++, Scala, Dart symbols (files are listed only).

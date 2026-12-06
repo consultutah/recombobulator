@@ -1,9 +1,11 @@
 import { parseArgs } from 'node:util';
-import { APP_NAME, DB_PATH, DEFAULT_EMBED_MODEL, DEFAULT_UI_PORT } from './config.ts';
+import { APP_NAME, DB_PATH, DEFAULT_UI_PORT } from './config.ts';
 import { all, finishRun, get, openDb, startRun } from './db/db.ts';
 import { listOwnerRepos, repoFromSpec, type RepoInfo } from './git/source.ts';
 import { indexRepo, type RepoIndexStats } from './indexer.ts';
-import { parseProvider } from './purpose/providers.ts';
+import { embedderFrom, formatUsage, llmFrom, type Llm } from './llm/client.ts';
+import { loadEnvLocal } from './llm/config.ts';
+import { keyStatus, VENDORS } from './llm/vendors.ts';
 import { summarize } from './purpose/summarize.ts';
 
 const HELP = `${APP_NAME} — index a GitHub org into SQLite and serve it visually, as tables, and over MCP.
@@ -11,17 +13,21 @@ const HELP = `${APP_NAME} — index a GitHub org into SQLite and serve it visual
   rcb index <org-or-user> [--repos a,b] [--limit N] [--include-forks] [--full] [--rev REV]
   rcb index --repo <owner/name | https://github.com/o/n | /local/path> [--rev REV] [--full]
   rcb update [--repo URI]                 incremental: only files changed since each repo's last indexed commit
-  rcb summarize --provider ollama:qwen2.5-coder:3b [--limit 300] [--repo URI] [--kinds function,method]
-  rcb embed [--model ${DEFAULT_EMBED_MODEL}] [--limit 5000]
-  rcb ontology [--provider ollama:<model>]
+  rcb summarize [--provider vendor:model] [--limit 300] [--repo URI] [--kinds function,method] [--concurrency 4]
+  rcb embed [--provider ollama:embeddinggemma | openai:text-embedding-3-small] [--limit 5000]
+  rcb ontology [--provider vendor:model]
   rcb search "<query>" [--mode hybrid|keyword|semantic] [--kind function] [--limit 10]
   rcb plan "<what you want to build>" [--provider ...]
   rcb status
   rcb sql "<SELECT ...>"
   rcb ui [--port ${DEFAULT_UI_PORT}]
   rcb mcp [--http PORT]                   stdio by default
+  rcb providers                           list vendors and whether each API key is set (values never shown)
+  rcb llm-test --provider vendor:model    one live call + token/cost line (the one-command key check)
 
-Providers: none | ollama:<model> | cli:<command>   (e.g. "cli:claude -p"). DB: ${DB_PATH}`;
+Providers (vendor:model): anthropic:claude-haiku-4-5  openai:gpt-5-mini  xai:grok-4-fast-non-reasoning
+  openrouter:<any/slug>  compat:<model> (RCB_COMPAT_BASE_URL)  ollama:qwen2.5-coder:3b  cli:<command>  none
+  Default: --provider > RCB_PROVIDER > recombobulator.config.json. Keys: env or .env.local. DB: ${DB_PATH}`;
 
 export async function main(argv: string[]): Promise<void> {
   const { values: o, positionals } = parseArgs({
@@ -29,10 +35,11 @@ export async function main(argv: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       repo: { type: 'string' }, repos: { type: 'string' }, rev: { type: 'string' }, full: { type: 'boolean' }, limit: { type: 'string' },
-      'include-forks': { type: 'boolean' }, provider: { type: 'string' }, kinds: { type: 'string' }, model: { type: 'string' },
+      'include-forks': { type: 'boolean' }, provider: { type: 'string' }, concurrency: { type: 'string' }, kinds: { type: 'string' }, model: { type: 'string' },
       mode: { type: 'string' }, kind: { type: 'string' }, port: { type: 'string' }, http: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
+  loadEnvLocal();
   const [cmd, ...rest] = positionals;
   if (!cmd || o.help) return void console.log(HELP);
   const limit = o.limit ? Number(o.limit) : undefined;
@@ -69,20 +76,32 @@ export async function main(argv: string[]): Promise<void> {
       break;
     }
     case 'summarize': {
-      const llm = parseProvider(o.provider ?? 'ollama:qwen2.5-coder:3b');
+      const db = openDb();
+      const run = startRun(db, `summarize ${argv.join(' ')}`);
+      const llm = llmFrom(o.provider, { db, runId: run, fallback: 'ollama:qwen2.5-coder:3b', concurrency: o.concurrency ? Number(o.concurrency) : undefined, log: (m) => process.stderr.write(m + '\n') });
       if (!llm) throw new Error('summarize needs an LLM provider');
-      const s = await summarize(openDb(), llm, { limit: limit ?? 300, repo: o.repo, kinds: o.kinds?.split(',') });
+      const s = await summarize(db, llm, { limit: limit ?? 300, repo: o.repo, kinds: o.kinds?.split(',') });
+      finishRun(db, run, 'ok', { ...s, llm: llm.usage() });
+      process.stderr.write(formatUsage(llm.usage()) + '\n');
       console.log(JSON.stringify(s));
       break;
     }
     case 'embed': {
       const { embedPending } = await import('./search/embed.ts');
-      console.log(JSON.stringify(await embedPending(openDb(), o.model ?? DEFAULT_EMBED_MODEL, limit ?? 5000)));
+      const db = openDb();
+      const run = startRun(db, `embed ${argv.join(' ')}`);
+      const embedder = embedderFrom(o.provider ?? (o.model ? `ollama:${o.model}` : undefined), { db, runId: run, log: (m) => process.stderr.write(m + '\n') });
+      const s = await embedPending(db, embedder, limit ?? 5000);
+      finishRun(db, run, 'ok', { ...s, llm: embedder.usage() });
+      process.stderr.write(formatUsage(embedder.usage()) + '\n');
+      console.log(JSON.stringify(s));
       break;
     }
     case 'ontology': {
       const { buildOntology } = await import('./ontology/extract.ts');
-      console.log(JSON.stringify(await buildOntology(openDb(), { llm: parseProvider(o.provider), log: (m) => process.stderr.write(m + '\n') })));
+      const db = openDb();
+      const llm = withUsage(llmFrom(o.provider, { db }));
+      console.log(JSON.stringify(await buildOntology(db, { llm, log: (m) => process.stderr.write(m + '\n') })));
       break;
     }
     case 'search': {
@@ -93,7 +112,7 @@ export async function main(argv: string[]): Promise<void> {
     }
     case 'plan': {
       const { planBuild } = await import('./plan.ts');
-      const pack = await planBuild(openDb(), rest.join(' '), { llm: parseProvider(o.provider), limit: limit ?? 12 });
+      const pack = await planBuild(openDb(), rest.join(' '), { llm: withUsage(llmFrom(o.provider, { db: openDb() })), limit: limit ?? 12 });
       console.log(pack.markdown);
       break;
     }
@@ -121,8 +140,33 @@ export async function main(argv: string[]): Promise<void> {
       await startMcp({ httpPort: o.http ? Number(o.http) : undefined });
       break;
     }
+    case 'providers': {
+      console.table(Object.values(VENDORS).map((v) => ({ provider: `${v.id}:<model>`, wire: v.wire, key: v.keyEnv ?? '-', key_status: keyStatus(v), default_model: v.defaultModel || '-', embeddings: v.embeddings ? v.defaultEmbedModel ?? 'yes' : 'no', what: v.label })));
+      break;
+    }
+    case 'llm-test': {
+      const db = openDb();
+      const llm = llmFrom(o.provider, { db, cache: false, maxRetries: 2 });
+      if (!llm) throw new Error('llm-test needs --provider vendor:model (or RCB_PROVIDER)');
+      const t0 = Date.now();
+      const out = await llm.complete('Reply with JSON {"ok": true, "model": "<your model name>"} and nothing else.', { json: true, kind: 'test', maxTokens: 200 });
+      console.log(`reply (${Date.now() - t0} ms): ${out.trim().slice(0, 300)}`);
+      console.log(formatUsage(llm.usage()));
+      if (o.model !== undefined || rest[0] === 'embed') {
+        const e = embedderFrom(o.model, { db });
+        const [vec] = await e.embed(['recombobulator embedding check']);
+        console.log(`embedding ${e.model}: dim ${vec?.length}`);
+      }
+      break;
+    }
     default:
       console.log(HELP);
       process.exitCode = 1;
   }
+}
+
+/** Print a token/cost line to stderr when the process exits, for commands that make LLM calls incidentally. */
+function withUsage(llm: Llm | null): Llm | null {
+  if (llm) process.once('beforeExit', () => { if (llm.usage().calls || llm.usage().cached) process.stderr.write(formatUsage(llm.usage()) + '\n'); });
+  return llm;
 }

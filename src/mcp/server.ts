@@ -10,7 +10,7 @@ import { all, get, openDb, type DB } from '../db/db.ts';
 import { repoFromSpec } from '../git/source.ts';
 import { indexRepo } from '../indexer.ts';
 import { planBuild } from '../plan.ts';
-import { parseProvider } from '../purpose/providers.ts';
+import { llmFrom } from '../llm/client.ts';
 import { search } from '../search/search.ts';
 import { readOnlyQuery } from '../search/sql.ts';
 import { getSource } from '../source.ts';
@@ -107,8 +107,8 @@ export function buildServer(): McpServer {
   server.registerTool('plan_build', {
     title: 'Plan a new build from the existing system',
     description: 'Describe what you want to build. Returns a grounded context pack: the most relevant existing code (with source), screens and field rules to mirror, and domain terms with meaning variations to resolve. Build from it using your own knowledge for the gaps. Set draft=true to also get a plan drafted by the configured local LLM.',
-    inputSchema: { goal: z.string(), limit: z.number().int().min(3).max(30).optional(), draft: z.boolean().optional(), provider: z.string().optional().describe('e.g. ollama:qwen2.5-coder:3b') },
-  }, safe(async (a) => (await planBuild(db, a.goal, { limit: a.limit ?? 12, llm: a.draft ? parseProvider(a.provider ?? process.env.RCB_PROVIDER ?? 'ollama:qwen2.5-coder:3b') : null })).markdown));
+    inputSchema: { goal: z.string(), limit: z.number().int().min(3).max(30).optional(), draft: z.boolean().optional(), provider: z.string().optional().describe('vendor:model, e.g. anthropic:claude-haiku-4-5, openai:gpt-5-mini, xai:grok-4-fast-non-reasoning, openrouter:<slug>, ollama:qwen2.5-coder:3b. Defaults to RCB_PROVIDER or the config file.') },
+  }, safe(async (a) => (await planBuild(db, a.goal, { limit: a.limit ?? 12, llm: a.draft ? llmFrom(a.provider, { db, fallback: 'ollama:qwen2.5-coder:3b' }) : null })).markdown));
 
   server.registerTool('update_index', {
     title: 'Incrementally update the index', description: 'Fetch and re-index only files changed since the last indexed commit. Omit repo to update every indexed repo.',

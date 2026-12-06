@@ -52,4 +52,6 @@ function migrate(db: DB): void {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
   }
+  // Embedding rows from before providers existed stored a bare Ollama model name; make them "ollama:<model>".
+  db.exec("UPDATE embeddings SET model = 'ollama:' || model WHERE instr(model, ':') = 0");
 }

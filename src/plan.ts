@@ -2,7 +2,7 @@
 // matching screens + their field rules, domain terms + meaning variations) for the calling agent to build
 // from with its own knowledge. Optionally asks the configured LLM to draft a plan from the pack.
 import { all, type DB } from './db/db.ts';
-import type { LlmProvider } from './purpose/providers.ts';
+import type { Llm } from './llm/client.ts';
 import { search, type SearchHit } from './search/search.ts';
 import { getSource } from './source.ts';
 import { normalizeTerm } from './ontology/extract.ts';
@@ -20,7 +20,7 @@ export interface ContextPack {
 
 const tokens = (s: string) => [...new Set(s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{3,}/g) ?? [])];
 
-export async function planBuild(db: DB, goal: string, opts: { llm?: LlmProvider | null; limit?: number; withSource?: number } = {}): Promise<ContextPack> {
+export async function planBuild(db: DB, goal: string, opts: { llm?: Llm | null; limit?: number; withSource?: number } = {}): Promise<ContextPack> {
   const limit = opts.limit ?? 12;
   const symbolHits = (await search(db, goal, { limit: limit * 2 })).filter((h) => ['class', 'function', 'method'].includes(h.kind)).slice(0, limit);
   const files = (await search(db, goal, { kind: 'file', limit: 8 }));
@@ -62,7 +62,7 @@ export async function planBuild(db: DB, goal: string, opts: { llm?: LlmProvider 
   pack.markdown = render(pack);
   if (opts.llm) {
     const prompt = `You are a senior engineer planning a new build. Use the CONTEXT PACK (real code from the user's existing system) as ground truth: reuse what exists, name the exact files/symbols you reuse, and resolve any term whose meaning varies between parts of the system before designing the data model. Fill gaps with your own knowledge and say so.\nWrite a concise plan with sections: Approach, Reuse (file/symbol -> how), New pieces, Data model (incl. term decisions), Screens & fields (with show/hide/disable rules), Build steps, Risks.\n\nGOAL: ${goal}\n\nCONTEXT PACK:\n${pack.markdown.slice(0, 14000)}`;
-    try { pack.draftPlan = (await opts.llm.complete(prompt)).trim(); } catch (e) { pack.draftPlan = `(LLM draft failed: ${(e as Error).message})`; }
+    try { pack.draftPlan = (await opts.llm.complete(prompt, { kind: 'plan', maxTokens: 4096 })).trim(); } catch (e) { pack.draftPlan = `(LLM draft failed: ${(e as Error).message})`; }
     pack.markdown += `\n## Draft plan (${opts.llm.model})\n\n${pack.draftPlan}\n`;
   }
   return pack;

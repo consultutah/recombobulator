@@ -4,3 +4,7 @@ data/
 logs/
 scratch/
 evidence/
+
+# local secrets (API keys)
+.env
+.env.*
