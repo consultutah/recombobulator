@@ -194,3 +194,14 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   status        TEXT
 );
 CREATE INDEX IF NOT EXISTS llm_calls_run ON llm_calls(run_id);
+
+-- Files deliberately not indexed, and why (binary | vendored | generated | minified | lockfile).
+-- Size is never a reason. Re-index with --include vendored,generated,minified,lockfile (or all) and --full to pull them in.
+CREATE TABLE IF NOT EXISTS skipped_files (
+  repo_uri  TEXT NOT NULL REFERENCES repos(uri) ON DELETE CASCADE,
+  path      TEXT NOT NULL,
+  blob_sha  TEXT,
+  bytes     INTEGER,
+  reason    TEXT NOT NULL,
+  PRIMARY KEY (repo_uri, path)
+);

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import Parser from 'web-tree-sitter';
 import { emptyFacts, type FileFacts, type SymbolFact } from '../domain.ts';
-import { cleanComment, isDomainType, signatureOf, snippet } from './util.ts';
+import { cleanComment, codeOf, isDomainType, signatureOf, snippet } from './util.ts';
 
 // NOTE: tree-sitter-wasms grammars crash V8's optimizing wasm tier on Node 24 ("out of memory: Zone").
 // Run node with --liftoff-only (bin/rcb.ts re-execs itself with it). Setting it at runtime does not work.
@@ -181,7 +181,7 @@ export function extractSymbols(t: TsTree): FileFacts {
           kind: 'class', className: name, name: null, flavor,
           signature: signatureOf(n.text), startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1,
           doc: spec.docstring?.(n) ?? precedingDoc(n) ?? precedingDoc(n.parent && spec.classes[n.type] === 'type' ? n.parent : n),
-          code: snippet(n.text), members, typeRefs: [...new Set([...memberNodes.flatMap(typeRefs), ...basesOf(n)])], bases: basesOf(n),
+          ...codeOf(n.text), members, typeRefs: [...new Set([...memberNodes.flatMap(typeRefs), ...basesOf(n)])], bases: basesOf(n),
         };
         facts.symbols.push(fact);
         for (const c of n.namedChildren) visit(c, { name, fact });
@@ -197,7 +197,7 @@ export function extractSymbols(t: TsTree): FileFacts {
         facts.symbols.push({
           kind: ownerName ? 'method' : 'function', className: ownerName, name, flavor: n.type.replace(/_(declaration|definition|item|statement)$/, ''),
           signature: signatureOf(n.text), startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1,
-          doc: spec.docstring?.(n) ?? precedingDoc(n), code: snippet(n.text), members: [], typeRefs: typeRefs(n.childForFieldName('parameters') ?? n).slice(0, 10), bases: [],
+          doc: spec.docstring?.(n) ?? precedingDoc(n), ...codeOf(n.text), members: [], typeRefs: typeRefs(n.childForFieldName('parameters') ?? n).slice(0, 10), bases: [],
         });
       }
       return; // nested functions are implementation detail

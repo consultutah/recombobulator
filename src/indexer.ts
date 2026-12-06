@@ -2,11 +2,11 @@
 // `git diff prev..tip`. Per-file blob shas make every step idempotent: a rerun after a crash skips
 // files already done, and repos.indexed_sha only advances after the whole repo converged.
 import crypto from 'node:crypto';
-import { MAX_FILE_BYTES } from './config.ts';
 import { all, type DB, get, nowIso, tx } from './db/db.ts';
 import { entryKey, type DomToggle, type FileFacts, type Platform } from './domain.ts';
-import { clonePath, defaultBranch, diffNames, ensureClone, fetchBranch, lsTree, readBlobs, readmeAt, resolveRev, type RepoInfo, type TreeFile } from './git/source.ts';
-import { isParsed, languageOf, looksMinified, parseFile, type RepoContext } from './parse/index.ts';
+import { blobSizes, clonePath, defaultBranch, diffNames, ensureClone, fetchBlobs, fetchBranch, lsTree, readBlobs, readmeAt, resolveRev, streamBlobs, type RepoInfo, type TreeFile } from './git/source.ts';
+import { isParsed, languageOf, parseFile, type RepoContext } from './parse/index.ts';
+import { type Includable, skipByContent, skipByPath, type SkipReason } from './parse/skip.ts';
 import { filePurpose, repoPurpose, symbolPurpose } from './purpose/heuristic.ts';
 
 export interface RepoIndexStats {
@@ -25,13 +25,18 @@ export interface RepoIndexStats {
   entriesRemoved: number;
   screens: number;
   fields: number;
+  /** files not indexed, by reason (size is never a reason) */
+  skipped: Partial<Record<SkipReason, number>>;
+  /** blobs left out of the partial clone that were fetched because they are source */
+  blobsFetched: number;
+  largestFileBytes: number;
   ms: number;
   changedFiles: string[];
 }
 
 const sha1 = (s: string) => crypto.createHash('sha1').update(s).digest('hex');
 
-export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; full?: boolean; log?: (m: string) => void } = {}): Promise<RepoIndexStats> {
+export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; full?: boolean; include?: ReadonlySet<Includable>; log?: (m: string) => void } = {}): Promise<RepoIndexStats> {
   const t0 = Date.now();
   const log = opts.log ?? (() => {});
   db.prepare(`INSERT INTO repos(uri, owner, name, default_branch, description, primary_language, is_private, clone_url) VALUES (?,?,?,?,?,?,?,?)
@@ -45,7 +50,8 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
   const tip = opts.rev ? resolveRev(dir, opts.rev) : tipOfBranch;
   const prev = (get(db, 'SELECT indexed_sha FROM repos WHERE uri = ?', repo.uri)?.indexed_sha as string | null) ?? null;
 
-  const stats: RepoIndexStats = { repo: repo.uri, mode: 'full', from: prev, to: tip, candidates: 0, filesParsed: 0, filesUnchanged: 0, filesDeleted: 0, filesFailed: 0, entriesAdded: 0, entriesChanged: 0, entriesUnchanged: 0, entriesRemoved: 0, screens: 0, fields: 0, ms: 0, changedFiles: [] };
+  const stats: RepoIndexStats = { repo: repo.uri, mode: 'full', from: prev, to: tip, candidates: 0, filesParsed: 0, filesUnchanged: 0, filesDeleted: 0, filesFailed: 0, entriesAdded: 0, entriesChanged: 0, entriesUnchanged: 0, entriesRemoved: 0, screens: 0, fields: 0, skipped: {}, blobsFetched: 0, largestFileBytes: 0, ms: 0, changedFiles: [] };
+  const include = opts.include ?? new Set<Includable>();
   const failedBefore = all(db, 'SELECT path FROM files WHERE repo_uri = ? AND parsed = -1', repo.uri).map((r) => String(r.path));
   if (prev === tip && !opts.full && !failedBefore.length) {
     stats.mode = 'noop';
@@ -72,25 +78,47 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
   for (const p of known.keys()) if (!byPath.has(p) && !deleted.includes(p)) deleted.push(p);
 
   const ctx: RepoContext = { platformHint: platformHint(dir, tree) };
+  if (stats.mode === 'full') db.prepare('DELETE FROM skipped_files WHERE repo_uri = ?').run(repo.uri);
+  const upSkip = db.prepare('INSERT INTO skipped_files(repo_uri, path, blob_sha, bytes, reason) VALUES (?,?,?,?,?) ON CONFLICT(repo_uri, path) DO UPDATE SET blob_sha = excluded.blob_sha, bytes = excluded.bytes, reason = excluded.reason');
+  const unSkip = db.prepare('DELETE FROM skipped_files WHERE repo_uri = ? AND path = ?');
+  const skip = (f: TreeFile, reason: SkipReason) => {
+    stats.skipped[reason] = (stats.skipped[reason] ?? 0) + 1;
+    upSkip.run(repo.uri, f.path, f.blobSha, Number.isFinite(f.size) ? f.size : null, reason);
+    if (known.has(f.path)) deleted.push(f.path);
+  };
   const todo: TreeFile[] = [];
   for (const p of candidates) {
     const f = byPath.get(p);
     if (!f) continue;
-    if (!languageOf(p) || f.size > MAX_FILE_BYTES) { if (known.has(p)) deleted.push(p); continue; }
+    if (!languageOf(p)) { if (known.has(p)) deleted.push(p); continue; } // not a source/text format we read
+    const reason = skipByPath(p, include);
+    if (reason) { skip(f, reason); continue; }
     stats.candidates++;
     if (known.get(p) === f.blobSha && !opts.full) { stats.filesUnchanged++; continue; }
     todo.push(f);
   }
 
-  for (let i = 0; i < todo.length; i += 200) {
-    const chunk = todo.slice(i, i + 200);
-    const blobs = readBlobs(dir, chunk.map((f) => f.blobSha));
-    for (const f of chunk) {
-      const buf = blobs.get(f.blobSha);
-      if (!buf || buf.includes(0)) continue;
+  // Source files bigger than the clone's blob filter are fetched now, in batches: no size limit on indexing.
+  const missing = [...new Set(todo.filter((f) => !Number.isFinite(f.size)).map((f) => f.blobSha))];
+  if (missing.length) {
+    log(`  fetching ${missing.length} large source blob(s) left out of the partial clone`);
+    stats.blobsFetched = fetchBlobs(dir, missing);
+    const sizes = blobSizes(dir, missing);
+    for (const f of todo) if (!Number.isFinite(f.size)) f.size = sizes.get(f.blobSha) ?? Infinity;
+  }
+
+  const bySha = new Map<string, TreeFile[]>();
+  for (const f of todo) bySha.set(f.blobSha, [...(bySha.get(f.blobSha) ?? []), f]);
+  for await (const { sha, buf } of streamBlobs(dir, [...bySha.keys()])) {
+    for (const f of bySha.get(sha) ?? []) {
+      if (!buf) { stats.filesFailed++; log(`  ! ${f.path}: blob ${sha.slice(0, 7)} unavailable`); continue; }
+      f.size = buf.length;
+      const why = skipByContent(f.path, buf, include);
+      if (why) { skip(f, why); continue; }
+      unSkip.run(repo.uri, f.path);
+      stats.largestFileBytes = Math.max(stats.largestFileBytes, buf.length);
       const lang = languageOf(f.path)!;
       const text = buf.toString('utf8');
-      if (looksMinified(text)) { if (known.has(f.path)) deleted.push(f.path); continue; }
       let facts: FileFacts;
       try {
         facts = await parseFile(f.path, text, ctx);
@@ -111,6 +139,7 @@ export async function indexRepo(db: DB, repo: RepoInfo, opts: { rev?: string; fu
       const n = Number(db.prepare('DELETE FROM entries WHERE repo_uri = ? AND file_path = ?').run(repo.uri, p).changes);
       db.prepare('DELETE FROM screens WHERE repo_uri = ? AND file_path = ?').run(repo.uri, p);
       db.prepare('DELETE FROM files WHERE repo_uri = ? AND path = ?').run(repo.uri, p);
+      if (!byPath.has(p)) unSkip.run(repo.uri, p);
       if (n) stats.entriesRemoved += n;
       stats.filesDeleted++;
       stats.changedFiles.push(`-${p}`);
@@ -156,7 +185,7 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
       const n = (seen.get(key) ?? 0) + 1;
       seen.set(key, n);
       if (n > 1) key = `${key}#${n}`; // overloads / extensions of the same type in one file
-      desired.push({ key, kind: s.kind, className: s.className, name: s.name, flavor: s.flavor, signature: s.signature, startLine: s.startLine, endLine: s.endLine, doc: s.doc, code: s.code, members: s.kind === 'class' ? s.members : null, refs: s.kind === 'class' ? [...new Set([...s.typeRefs, ...s.bases])] : null, hash: sha1(`${s.signature}\n${s.code}\n${s.members.join(',')}`), purpose: symbolPurpose(s) });
+      desired.push({ key, kind: s.kind, className: s.className, name: s.name, flavor: s.flavor, signature: s.signature, startLine: s.startLine, endLine: s.endLine, doc: s.doc, code: s.code, members: s.kind === 'class' ? s.members : null, refs: s.kind === 'class' ? [...new Set([...s.typeRefs, ...s.bases])] : null, hash: sha1(`${s.signature}\n${s.bodyHash ?? s.code}\n${s.members.join(',')}`), purpose: symbolPurpose(s) });
     }
   }
   const existing = new Map(all(db, 'SELECT key, content_hash FROM entries WHERE repo_uri = ? AND file_path = ?', repoUri, f.path).map((r) => [String(r.key), String(r.content_hash)]));

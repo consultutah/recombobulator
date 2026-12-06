@@ -1,7 +1,7 @@
 // JS/TS/JSX/TSX via the TypeScript compiler API: symbols, JSX screens + fields + visibility rules, routes.
 import ts from 'typescript';
 import { emptyFacts, type ConditionFact, type FieldFact, type FileFacts, type Platform, type ScreenFact, type SymbolFact } from '../domain.ts';
-import { cleanComment, cond, isDomainType, negate, signatureOf, snippet } from './util.ts';
+import { cleanComment, codeOf, cond, isDomainType, negate, signatureOf, snippet } from './util.ts';
 
 const HTML_CONTROLS = new Set(['input', 'select', 'textarea', 'button']);
 const LIB_CONTROLS = new Set(['TextInput', 'Switch', 'Picker', 'Checkbox', 'CheckBox', 'Radio', 'RadioGroup', 'Select', 'TextField', 'Button', 'IconButton', 'Slider', 'DatePicker', 'TimePicker', 'Input', 'Textarea', 'TextArea', 'Toggle', 'Autocomplete', 'Combobox', 'NumberInput', 'PasswordInput', 'SearchBar', 'SegmentedControl', 'Rating', 'Upload', 'FileInput', 'Dropdown', 'MultiSelect']);
@@ -47,7 +47,7 @@ export function extractTs(filePath: string, text: string, lang: string): FileFac
   const push = (s: Omit<SymbolFact, 'startLine' | 'endLine' | 'code' | 'signature'> & { node: ts.Node; docNode?: ts.Node }) => {
     const { node, docNode, ...rest } = s;
     const code = node.getText(sf);
-    facts.symbols.push({ ...rest, doc: rest.doc ?? docOf(docNode ?? node), signature: signatureOf(code), startLine: line(node.getStart()), endLine: line(node.getEnd()), code: snippet(code) });
+    facts.symbols.push({ ...rest, doc: rest.doc ?? docOf(docNode ?? node), signature: signatureOf(code), startLine: line(node.getStart()), endLine: line(node.getEnd()), ...codeOf(code) });
   };
   const fn = (name: string, node: ts.Node, owner: string | null, fnNode: FnLike | null, docNode?: ts.Node) => {
     push({ kind: owner ? 'method' : 'function', className: owner, name, flavor: fnNode && ts.isArrowFunction(fnNode) ? 'arrow' : 'function', doc: null, members: [], typeRefs: fnNode ? typeRefsOf(fnNode).slice(0, 10) : [], bases: [], node, docNode });

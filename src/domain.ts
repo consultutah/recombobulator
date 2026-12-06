@@ -28,6 +28,8 @@ export interface SymbolFact {
   endLine: number;
   doc: string | null;
   code: string;
+  /** sha1 of the FULL symbol text when `code` was truncated to a snippet, so edits past the snippet still change the hash */
+  bodyHash?: string;
   /** For classes: property/field names. Feeds the ontology. */
   members: string[];
   /** Type names referenced by members, superclasses, protocols. Feeds ontology relations. */

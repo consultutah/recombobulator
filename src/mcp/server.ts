@@ -9,6 +9,8 @@ import { APP_NAME, APP_VERSION, DB_PATH } from '../config.ts';
 import { all, get, openDb, type DB } from '../db/db.ts';
 import { repoFromSpec } from '../git/source.ts';
 import { indexRepo } from '../indexer.ts';
+import { parseInclude } from '../parse/skip.ts';
+import { loadConfig } from '../settings.ts';
 import { planBuild } from '../plan.ts';
 import { llmFrom } from '../llm/client.ts';
 import { search } from '../search/search.ts';
@@ -118,7 +120,7 @@ export function buildServer(): McpServer {
     const out = [];
     for (const r of rows) {
       const info = { ...repoFromSpec(String(r.uri).startsWith('file://') ? String(r.uri) : String(r.uri)), uri: String(r.uri), owner: String(r.owner), name: String(r.name), cloneUrl: String(r.clone_url), defaultBranch: (r.default_branch as string) ?? null };
-      const s = await indexRepo(db, info);
+      const s = await indexRepo(db, info, { include: parseInclude(loadConfig().include) });
       out.push({ repo: s.repo, mode: s.mode, from: s.from, to: s.to, filesParsed: s.filesParsed, filesDeleted: s.filesDeleted, entriesChanged: s.entriesChanged + s.entriesAdded, ms: s.ms, changedFiles: s.changedFiles.slice(0, 50) });
     }
     return out;

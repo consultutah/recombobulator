@@ -2,8 +2,8 @@
 // API keys never live here — they come from the environment or a gitignored .env.local.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../config.ts';
-import type { Price } from './pricing.ts';
+import { PROJECT_ROOT } from './config.ts';
+import type { Price } from './llm/pricing.ts';
 
 export interface RcbConfig {
   /** default chat provider, "vendor:model" */
@@ -15,6 +15,8 @@ export interface RcbConfig {
   cache?: boolean;
   /** USD per 1M tokens, keyed by "vendor:model" */
   pricing?: Record<string, Price>;
+  /** skip categories to index anyway: vendored, generated, minified, lockfile, or all */
+  include?: string[];
 }
 
 let cached: { file: string; config: RcbConfig } | undefined;

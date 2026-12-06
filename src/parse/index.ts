@@ -18,22 +18,11 @@ const EXT_LANG: Record<string, string> = {
 /** Languages that only get a file row (no symbols). */
 const FILE_ONLY = new Set(['markdown', 'json', 'yaml', 'toml', 'css', 'scss', 'shell', 'plist', 'xml', 'liquid']);
 
-const SKIP_DIR = /(^|\/)(node_modules|vendor|dist|build|out|Pods|Carthage|\.build|DerivedData|third_party|bower_components|\.next|\.nuxt|coverage|\.git|\.godot|\.import|xcuserdata|\.swiftpm|Assets\.xcassets|_site|\.cache|__pycache__|\.venv|venv|site-packages)\//;
-const SKIP_FILE = /((^|\/)assets\/[^/]*-[\w-]{8,}\.(js|css|mjs)|\.bundle\.js|\.chunk\.(js|css)|\.min\.(js|css)|\.map|\.lock|-lock\.json|\.d\.ts|\.pbxproj|\.xcscheme|\.storyboard|\.xib|Contents\.json|package-lock\.json|\.snap)$/;
-
 export function languageOf(path: string): string | null {
-  if (SKIP_DIR.test(path) || SKIP_FILE.test(path)) return null;
   const ext = path.split('.').pop()!.toLowerCase();
   return EXT_LANG[ext] ?? null;
 }
 export const isParsed = (lang: string) => !FILE_ONLY.has(lang);
-
-/** Generated/minified code (bundles, vendored builds) is noise: few, very long lines. */
-export function looksMinified(text: string): boolean {
-  if (text.length < 4000) return false;
-  const lines = text.split('\n');
-  return text.length / lines.length > 300 || lines.some((l) => l.length > 5000);
-}
 
 const ts: Handler = async (path, text, _ctx) => {
   const lang = languageOf(path)!;

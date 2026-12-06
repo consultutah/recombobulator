@@ -16,6 +16,8 @@ export const OLLAMA_URL = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
 export const DEFAULT_UI_PORT = Number(process.env.RCB_PORT ?? 4777);
 
 /** Files larger than this are listed but not parsed. Also the partial-clone blob filter. */
-export const MAX_FILE_BYTES = 512 * 1024;
+/** Partial-clone blob filter: a network saver only. Blobs over it are fetched on demand when they are
+ *  indexable source, so no source file is skipped for size. */
+export const CLONE_BLOB_FILTER_BYTES = 512 * 1024;
 /** Code stored per entry for search, summaries, and context packs. Full source comes from git. */
 export const MAX_SNIPPET_CHARS = 4000;

@@ -23,11 +23,11 @@ export async function summarize(db: DB, llm: Llm, opts: { limit: number; repo?: 
   for (let i = 0; i < rows.length; i += BATCH) batches.push(rows.slice(i, i + BATCH));
   // All batches are issued at once; the provider's semaphore bounds real concurrency.
   await Promise.all(batches.map(async (batch) => {
-    const items = batch.map((r, j) => {
+    const items = await Promise.all(batch.map(async (r, j) => {
       const label = r.kind === 'repo' ? `repository ${r.repo_uri}` : r.kind === 'file' ? `file ${r.file_path}` : `${r.kind} ${[r.class_name, r.symbol_name].filter(Boolean).join('.')} in ${r.file_path}`;
-      const body = r.kind === 'file' || r.kind === 'repo' ? childContext(db, r) : String(r.code ?? r.signature ?? '').slice(0, 1800);
+      const body = r.kind === 'file' || r.kind === 'repo' ? await childContext(db, llm, r) : String(r.code ?? r.signature ?? '').slice(0, 1800);
       return `### ${j + 1}: ${label}\n${body}`;
-    });
+    }));
     const prompt = `You document a codebase. For each numbered item write ONE sentence (max 30 words) saying what it is for, in plain business terms where possible. Do not start with "This".\nReturn only JSON: {"1": "...", "2": "..."}\n\n${items.join('\n\n')}`;
     try {
       const out = parseJsonObject(await llm.complete(prompt, { json: true, kind: 'summary' }));
@@ -48,11 +48,30 @@ export async function summarize(db: DB, llm: Llm, opts: { limit: number; repo?: 
   return { summarized, failed, remaining, ms: Date.now() - t0 };
 }
 
-/** Files and repos are summarized from their children's purposes (cheaper and better than raw code). */
-function childContext(db: DB, r: Record<string, unknown>): string {
+/** Symbols per rollup chunk. A file with more children than this is summarized map-reduce style. */
+const ROLLUP_CHUNK = 40;
+
+/** Files and repos are summarized from their children's purposes (cheaper and better than raw code).
+ *  Large files (hundreds of symbols) are chunked: each chunk of child purposes is condensed to one line
+ *  first, so the file rollup sees the whole file, not just its first N symbols. Chunk calls are cached. */
+async function childContext(db: DB, llm: Llm, r: Record<string, unknown>): Promise<string> {
   if (r.kind === 'file') {
-    const kids = all(db, "SELECT kind, class_name, symbol_name, purpose FROM entries WHERE repo_uri = ? AND file_path = ? AND kind != 'file' LIMIT 25", String(r.repo_uri), String(r.file_path));
-    return kids.map((k) => `- ${k.kind} ${[k.class_name, k.symbol_name].filter(Boolean).join('.')}: ${k.purpose}`).join('\n') || String(r.code ?? '').slice(0, 1500);
+    const kids = all(db, "SELECT kind, class_name, symbol_name, start_line, purpose FROM entries WHERE repo_uri = ? AND file_path = ? AND kind != 'file' ORDER BY start_line", String(r.repo_uri), String(r.file_path));
+    const lines = kids.map((k) => `- ${k.kind} ${[k.class_name, k.symbol_name].filter(Boolean).join('.')}: ${k.purpose}`);
+    if (!lines.length) return String(r.code ?? '').slice(0, 1500);
+    if (lines.length <= ROLLUP_CHUNK) return lines.join('\n');
+    const chunks: string[][] = [];
+    for (let i = 0; i < lines.length; i += ROLLUP_CHUNK) chunks.push(lines.slice(i, i + ROLLUP_CHUNK));
+    const parts = await Promise.all(chunks.map(async (c, i) => {
+      const startLine = kids[i * ROLLUP_CHUNK]?.start_line;
+      try {
+        const out = await llm.complete(`These are consecutive symbols from one source file (part ${i + 1} of ${chunks.length}). In ONE sentence (max 35 words) say what this part of the file does. Reply with just the sentence.\n\n${c.join('\n')}`, { kind: 'summary', maxTokens: 120 });
+        return `- part ${i + 1} (from line ${startLine}, ${c.length} symbols): ${out.trim().split('\n')[0]}`;
+      } catch {
+        return `- part ${i + 1} (from line ${startLine}): ${c.slice(0, 5).map((l) => l.slice(2)).join('; ')}`;
+      }
+    }));
+    return `Large file: ${kids.length} symbols in ${chunks.length} parts.\n${parts.join('\n')}`;
   }
   const files = all(db, "SELECT file_path, purpose FROM entries WHERE repo_uri = ? AND kind = 'file' ORDER BY length(file_path) LIMIT 30", String(r.repo_uri));
   return `README excerpt:\n${String(r.code ?? '').slice(0, 1200)}\nFiles:\n${files.map((f) => `- ${f.file_path}: ${f.purpose}`).join('\n')}`;

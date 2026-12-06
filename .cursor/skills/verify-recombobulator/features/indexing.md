@@ -15,5 +15,5 @@ Run in an isolated data dir (see SKILL.md). Expect `full ∅→<sha> parsed N �
 
 ## Gotchas
 - First clone time is network-bound (dosewise took ~195 s). Parsing is ~1–3 s per repo.
-- Files over 512 KB, binaries, hashed bundles (`assets/*-<hash>.js`) and minified files are skipped by design.
+- No size limit: source blobs over the partial-clone filter are fetched on demand (`blobsFetched` in stats). Only binary, vendored, generated, minified and lockfiles are skipped, each logged in `skipped_files` with a reason; `--include` overrides. Check: `npm test` → `test/largefiles.test.ts` (50k-line files).
 - A file that fails to parse is stored with `files.parsed = -1` and retried every run.

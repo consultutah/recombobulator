@@ -17,7 +17,9 @@ The DB is served three ways from the same modules: the CLI (`bin/rcb.ts`), an MC
 | `src/domain.ts` | All shared types: `SymbolFact`, `ScreenFact`, `FieldFact`, `ConditionFact`, `FileFacts`, `entryKey()`. Start here. |
 | `src/db/schema.sql`, `src/db/db.ts` | Schema (applied idempotently on open), additive column migrations (`ADDED_COLUMNS`), tx/run helpers. |
 | `src/git/source.ts` | GitHub listing, bare partial clones, `lsTree`, `diffNames`, `readBlobs` (never lazy-fetches), `showFile`. |
-| `src/parse/index.ts` | Extension → language → handler table, skip rules. Add a language here. |
+| `src/parse/index.ts` | Extension → language → handler table. Add a language here. |
+| `src/parse/skip.ts` | The only skip rules (binary/vendored/generated/minified/lockfile) — never size. |
+| `src/llm/` | Provider layer: `vendors.ts` (one row per vendor), `wire.ts` (one fn per wire format), `client.ts` (retry, concurrency, cache, cost log). |
 | `src/parse/typescript.ts` | JS/TS symbols + JSX screens/fields/rules + routes (TypeScript compiler API). |
 | `src/parse/treesitter.ts` | Table-driven symbol extraction for Swift/Python/Go/Java/Kotlin/C#/Rust/PHP/Lua (`LANGS`). |
 | `src/screens/swiftui.ts`, `src/screens/html.ts` | SwiftUI and HTML/Vue/template screens, plus script DOM toggles. |

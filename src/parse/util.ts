@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { MAX_SNIPPET_CHARS } from '../config.ts';
 import type { ConditionEffect, ConditionFact } from '../domain.ts';
 
@@ -29,6 +30,9 @@ export const negate = (expr: string): string => {
 };
 
 export const snippet = (code: string) => (code.length > MAX_SNIPPET_CHARS ? code.slice(0, MAX_SNIPPET_CHARS) + '\n…' : code);
+/** Stored code snippet plus, for long symbols, a hash of the whole body. */
+export const codeOf = (text: string): { code: string; bodyHash?: string } =>
+  text.length > MAX_SNIPPET_CHARS ? { code: snippet(text), bodyHash: createHash('sha1').update(text).digest('hex') } : { code: text };
 
 export function signatureOf(code: string): string {
   const firstBrace = code.search(/[{\n]/);

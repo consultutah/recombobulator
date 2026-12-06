@@ -4,13 +4,14 @@ import { all, finishRun, get, openDb, startRun } from './db/db.ts';
 import { listOwnerRepos, repoFromSpec, type RepoInfo } from './git/source.ts';
 import { indexRepo, type RepoIndexStats } from './indexer.ts';
 import { embedderFrom, formatUsage, llmFrom, type Llm } from './llm/client.ts';
-import { loadEnvLocal } from './llm/config.ts';
+import { loadConfig, loadEnvLocal } from './settings.ts';
+import { parseInclude, SKIP_REASONS } from './parse/skip.ts';
 import { keyStatus, VENDORS } from './llm/vendors.ts';
 import { summarize } from './purpose/summarize.ts';
 
 const HELP = `${APP_NAME} — index a GitHub org into SQLite and serve it visually, as tables, and over MCP.
 
-  rcb index <org-or-user> [--repos a,b] [--limit N] [--include-forks] [--full] [--rev REV]
+  rcb index <org-or-user> [--repos a,b] [--limit N] [--include-forks] [--full] [--rev REV] [--include vendored,generated,minified,lockfile|all]
   rcb index --repo <owner/name | https://github.com/o/n | /local/path> [--rev REV] [--full]
   rcb update [--repo URI]                 incremental: only files changed since each repo's last indexed commit
   rcb summarize [--provider vendor:model] [--limit 300] [--repo URI] [--kinds function,method] [--concurrency 4]
@@ -35,7 +36,7 @@ export async function main(argv: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       repo: { type: 'string' }, repos: { type: 'string' }, rev: { type: 'string' }, full: { type: 'boolean' }, limit: { type: 'string' },
-      'include-forks': { type: 'boolean' }, provider: { type: 'string' }, concurrency: { type: 'string' }, kinds: { type: 'string' }, model: { type: 'string' },
+      'include-forks': { type: 'boolean' }, provider: { type: 'string' }, concurrency: { type: 'string' }, include: { type: 'string' }, kinds: { type: 'string' }, model: { type: 'string' },
       mode: { type: 'string' }, kind: { type: 'string' }, port: { type: 'string' }, http: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
@@ -57,14 +58,17 @@ export async function main(argv: string[]): Promise<void> {
         if (o.repos) { const want = new Set(o.repos.split(',')); repos = repos.filter((r) => want.has(r.name)); }
         if (limit) repos = repos.slice(0, limit);
       }
+      const include = parseInclude(o.include ?? loadConfig().include);
       const run = startRun(db, `${cmd} ${argv.join(' ')}`);
       const results: Array<RepoIndexStats | { repo: string; error: string }> = [];
       for (const r of repos) {
         process.stderr.write(`${cmd === 'update' ? '↻' : '→'} ${r.uri}\n`);
         try {
-          const s = await indexRepo(db, r, { rev: o.rev, full: o.full, log: (m) => process.stderr.write(m + '\n') });
+          const s = await indexRepo(db, r, { rev: o.rev, full: o.full, include, log: (m) => process.stderr.write(m + '\n') });
           results.push(s);
           process.stderr.write(`  ${s.mode} ${s.from?.slice(0, 7) ?? '∅'}→${s.to.slice(0, 7)}  parsed ${s.filesParsed} unchanged ${s.filesUnchanged} deleted ${s.filesDeleted} failed ${s.filesFailed} | entries +${s.entriesAdded} ~${s.entriesChanged} =${s.entriesUnchanged} -${s.entriesRemoved} | screens ${s.screens} fields ${s.fields} | ${s.ms} ms\n`);
+          const sk = SKIP_REASONS.filter((k) => s.skipped[k]).map((k) => `${k} ${s.skipped[k]}`);
+          if (sk.length || s.blobsFetched) process.stderr.write(`  skipped: ${sk.join(', ') || 'none'}${s.blobsFetched ? ` | fetched ${s.blobsFetched} large blob(s)` : ''} | largest file ${(s.largestFileBytes / 1024).toFixed(0)} KB  (see: rcb sql "SELECT reason, path FROM skipped_files")\n`);
           if (s.mode === 'incremental' && s.changedFiles.length) process.stderr.write(`  changed: ${s.changedFiles.slice(0, 20).join(', ')}${s.changedFiles.length > 20 ? ' …' : ''}\n`);
         } catch (e) {
           results.push({ repo: r.uri, error: (e as Error).message });

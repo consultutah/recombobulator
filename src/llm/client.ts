@@ -3,7 +3,7 @@
 // retry with exponential backoff on 429/5xx/network errors (honoring Retry-After), and a usage/cost row per call.
 import { createHash } from 'node:crypto';
 import { type DB, nowIso } from '../db/db.ts';
-import { loadConfig } from './config.ts';
+import { loadConfig } from '../settings.ts';
 import { costOf, type Price } from './pricing.ts';
 import * as wire from './wire.ts';
 import { parseSpec, type ProviderSpec } from './vendors.ts';

@@ -1,9 +1,9 @@
 // Everything that touches git or GitHub. Repos are bare partial clones: we read blobs at a
 // commit instead of a working tree, so "index at sha X" and "diff X..Y" are exact and cheap.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_FILE_BYTES, REPOS_DIR } from '../config.ts';
+import { CLONE_BLOB_FILTER_BYTES, REPOS_DIR } from '../config.ts';
 
 export interface RepoInfo {
   uri: string;
@@ -96,7 +96,7 @@ export function ensureClone(repo: RepoInfo): string {
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const helper = repo.cloneUrl.startsWith('https://github.com/') && ghAvailable() ? ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'] : [];
-  run('git', [...helper, 'clone', '--bare', '--quiet', `--filter=blob:limit=${MAX_FILE_BYTES}`, repo.cloneUrl, tmp]);
+  run('git', [...helper, 'clone', '--bare', '--quiet', `--filter=blob:limit=${CLONE_BLOB_FILTER_BYTES}`, repo.cloneUrl, tmp]);
   if (helper.length) {
     // Scoped to this clone's own config so later fetches authenticate; global git config is untouched.
     git(tmp, 'config', 'credential.helper', '');
@@ -112,7 +112,7 @@ export function defaultBranch(dir: string): string {
 
 /** Fetch the branch and return its tip sha. */
 export function fetchBranch(dir: string, branch: string): string {
-  git(dir, 'fetch', '--quiet', `--filter=blob:limit=${MAX_FILE_BYTES}`, 'origin', `+refs/heads/${branch}:refs/heads/${branch}`);
+  git(dir, 'fetch', '--quiet', `--filter=blob:limit=${CLONE_BLOB_FILTER_BYTES}`, 'origin', `+refs/heads/${branch}:refs/heads/${branch}`);
   return git(dir, 'rev-parse', `refs/heads/${branch}`);
 }
 
@@ -148,6 +148,68 @@ export function diffNames(dir: string, from: string, to: string): DiffChange[] {
     changes.push({ status: s === 'D' ? 'D' : s === 'A' ? 'A' : 'M', path: parts[i + 1]! });
   }
   return changes;
+}
+
+/** Fetch blobs that the partial clone left out (over the filter) in batches, the way git's own lazy
+ *  fetch does, instead of one round trip per object. Returns how many were requested. */
+export function fetchBlobs(dir: string, shas: string[]): number {
+  for (let i = 0; i < shas.length; i += 1000) {
+    run('git', ['-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--quiet', 'origin', '--no-tags', '--no-write-fetch-head', '--recurse-submodules=no', '--filter=blob:none', '--stdin'], { cwd: dir, input: shas.slice(i, i + 1000).join('\n') + '\n' });
+  }
+  return shas.length;
+}
+
+/** Sizes of present blobs (missing ones are absent from the map). */
+export function blobSizes(dir: string, shas: string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!shas.length) return out;
+  const text = run('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: dir, input: shas.join('\n') + '\n', noLazyFetch: true }).toString();
+  for (const line of text.split('\n')) {
+    const [s, n] = line.split(' ');
+    if (s && n && n !== 'missing') out.set(s, Number(n));
+  }
+  return out;
+}
+
+/** Stream blobs from one `git cat-file --batch` process, one at a time, so memory is bounded by the
+ *  largest single file rather than the whole batch. Missing blobs are yielded with buf = null. */
+export async function* streamBlobs(dir: string, shas: string[]): AsyncGenerator<{ sha: string; buf: Buffer | null }> {
+  if (!shas.length) return;
+  const child = spawn('git', ['cat-file', '--batch'], { cwd: dir, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const exited = new Promise<number>((r) => child.on('close', (code) => r(code ?? 1)));
+  child.stdin.on('error', () => {});
+  child.stdin.end(shas.join('\n') + '\n');
+  let pending: Buffer = Buffer.alloc(0);
+  let want: { sha: string; size: number } | null = null;
+  const parts: Buffer[] = [];
+  let have = 0;
+  for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    for (;;) {
+      if (!want) {
+        const nl = pending.indexOf(10);
+        if (nl < 0) break;
+        const [sha, type, size] = pending.subarray(0, nl).toString().split(' ') as [string, string, string | undefined];
+        pending = pending.subarray(nl + 1);
+        if (type === 'missing' || size === undefined) { yield { sha, buf: null }; continue; }
+        want = { sha, size: Number(size) };
+        parts.length = 0;
+        have = 0;
+      }
+      const need = want.size + 1 - have; // body + trailing LF
+      if (pending.length < need) { parts.push(pending); have += pending.length; pending = Buffer.alloc(0); break; }
+      parts.push(pending.subarray(0, need));
+      pending = pending.subarray(need);
+      const body = Buffer.concat(parts);
+      const done = want;
+      want = null;
+      yield { sha: done.sha, buf: body.subarray(0, done.size) };
+    }
+  }
+  const code = await exited;
+  if (code !== 0) throw new Error(`git cat-file --batch failed (${code}): ${stderr.trim().slice(0, 300)}`);
 }
 
 /** Read many blobs in one git process. */
