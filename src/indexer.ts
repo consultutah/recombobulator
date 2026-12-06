@@ -232,17 +232,26 @@ function replaceFile(db: DB, repoUri: string, f: TreeFile, lang: string, facts: 
 
 /** Cross-file facts, recomputed from stored per-file facts every run (idempotent). */
 function joinRepoWide(db: DB, repoUri: string): void {
-  db.prepare("DELETE FROM field_conditions WHERE via = 'dom-script' AND field_id IN (SELECT f.id FROM fields f JOIN screens s ON s.id = f.screen_id WHERE s.repo_uri = ?)").run(repoUri);
-  const toggles: DomToggle[] = all(db, 'SELECT dom_toggles FROM files WHERE repo_uri = ? AND dom_toggles IS NOT NULL', repoUri).flatMap((r) => JSON.parse(String(r.dom_toggles)) as DomToggle[]);
+  // Script/code toggles (DOM scripts, code-behind setVisible/IsEnabled/..., Tk config) join to fields by id.
+  // A toggle prefers fields in its own file or a sibling with the same stem (Form1.cs ↔ Form1.Designer.cs,
+  // LoginController.java ↔ login.fxml); only when none match does it fall back to every field with that id.
+  db.prepare("DELETE FROM field_conditions WHERE (via = 'dom-script' OR via LIKE 'code:%') AND field_id IN (SELECT f.id FROM fields f JOIN screens s ON s.id = f.screen_id WHERE s.repo_uri = ?)").run(repoUri);
+  const toggles = all(db, 'SELECT path, dom_toggles FROM files WHERE repo_uri = ? AND dom_toggles IS NOT NULL', repoUri).flatMap((r) => (JSON.parse(String(r.dom_toggles)) as DomToggle[]).map((t) => ({ ...t, file: String(r.path) })));
   if (toggles.length) {
-    const fieldsById = new Map<string, number[]>();
-    for (const r of all(db, 'SELECT f.id, f.dom_id FROM fields f JOIN screens s ON s.id = f.screen_id WHERE s.repo_uri = ? AND f.dom_id IS NOT NULL', repoUri)) {
+    const fieldsById = new Map<string, Array<{ id: number; file: string }>>();
+    for (const r of all(db, 'SELECT f.id, f.dom_id, s.file_path FROM fields f JOIN screens s ON s.id = f.screen_id WHERE s.repo_uri = ? AND f.dom_id IS NOT NULL', repoUri)) {
       const list = fieldsById.get(String(r.dom_id)) ?? [];
-      list.push(Number(r.id));
+      list.push({ id: Number(r.id), file: String(r.file_path) });
       fieldsById.set(String(r.dom_id), list);
     }
-    const ins = db.prepare("INSERT INTO field_conditions(field_id, effect, expression, depends_on, via) VALUES (?,?,?,?,'dom-script')");
-    for (const t of toggles) for (const id of fieldsById.get(t.domId) ?? []) ins.run(id, t.condition.effect, t.condition.expression, JSON.stringify(t.condition.dependsOn));
+    const stem = (p: string) => p.split('/').pop()!.replace(/(\.Designer|\.g|\.xaml|Controller|Activity|Fragment|Window|Form|Page|View)?\.\w+$/i, '').replace(/^(activity|fragment|dialog)_/, '').replace(/[_-]/g, '').toLowerCase();
+    const ins = db.prepare('INSERT INTO field_conditions(field_id, effect, expression, depends_on, via) VALUES (?,?,?,?,?)');
+    for (const t of toggles) {
+      const cands = fieldsById.get(t.domId) ?? [];
+      const near = cands.filter((c) => c.file === t.file || stem(c.file) === stem(t.file));
+      const via = t.condition.via?.startsWith('code:') ? t.condition.via : 'dom-script';
+      for (const c of near.length ? near : cands) ins.run(c.id, t.condition.effect, t.condition.expression, JSON.stringify(t.condition.dependsOn), via);
+    }
   }
   const routes = all(db, 'SELECT routes FROM files WHERE repo_uri = ? AND routes IS NOT NULL', repoUri).flatMap((r) => JSON.parse(String(r.routes)) as Array<{ route: string; component: string }>);
   const setRoute = db.prepare('UPDATE screens SET route = ? WHERE repo_uri = ? AND name = ?');

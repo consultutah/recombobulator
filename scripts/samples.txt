@@ -1,0 +1,22 @@
+# owner/name                                   toolkit(s) it exercises
+codetriage/CodeTriage                          rails models/controllers/routes, ERB + form helpers
+django/djangoproject.com                       django models/forms/templates/urls
+miguelgrinberg/microblog                       flask, flask-wtf forms, jinja
+streamlit/llm-examples                         streamlit
+pythonguis/pythonguis-examples                 tkinter, pyqt5/6, pyside2/6, qt .ui
+dotnet-architecture/eShopOnWeb                 asp.net razor pages (.cshtml), blazor (.razor)
+reactiveui/ReactiveMvvm                        wpf, avalonia, xamarin.forms, winforms
+Keboo/MaterialDesignInXaml.Examples            wpf xaml
+egvijayanand/dotnet-maui-samples               maui xaml
+S3bt3r/ReactiveUI.Winforms.Samples             winforms designer
+spring-projects/spring-petclinic               spring mvc + thymeleaf
+spring-petclinic/spring-framework-petclinic    jsp + jstl + spring form tags
+openjfx/samples                                javafx fxml + controllers
+soumyadip007/Java-JavaFx-Swing-Projects-Desktop-Application-GUI-Software   swing + javafx
+android/views-widgets-samples                  android xml layouts + code toggles
+gothinkster/angular-realworld-example-app      angular templates
+gothinkster/vue-realworld-example-app          vue sfc
+sveltejs/realworld                             svelte
+infinitered/ignite                             react native
+gothinkster/node-express-realworld-example-app express routes
+lujakob/nestjs-realworld-example-app           nestjs routes

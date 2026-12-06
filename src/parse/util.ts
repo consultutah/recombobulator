@@ -26,7 +26,8 @@ export const negate = (expr: string): string => {
   const e = expr.trim();
   if (/^!\s*\(.*\)$/.test(e)) return e.replace(/^!\s*\((.*)\)$/, '$1');
   if (/^![\w.$?]+$/.test(e)) return e.slice(1);
-  return /^[\w.$?]+$/.test(e) ? `!${e}` : `!(${e})`;
+  // simple member/call chains (a.b, a.b(), a?.b(c).d) negate without parens
+  return /^[\w$]+[?!]?(\??\.[\w$]+[?!]?|\([^()]*\)|\[[^\[\]]*\])*$/.test(e) ? `!${e}` : `!(${e})`;
 };
 
 export const snippet = (code: string) => (code.length > MAX_SNIPPET_CHARS ? code.slice(0, MAX_SNIPPET_CHARS) + '\n…' : code);

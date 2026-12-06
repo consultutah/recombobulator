@@ -1,5 +1,6 @@
 // JS/TS/JSX/TSX via the TypeScript compiler API: symbols, JSX screens + fields + visibility rules, routes.
 import ts from 'typescript';
+import { nodeServerRoutes } from '../frameworks/node-routes.ts';
 import { emptyFacts, type ConditionFact, type FieldFact, type FileFacts, type Platform, type ScreenFact, type SymbolFact } from '../domain.ts';
 import { cleanComment, codeOf, cond, isDomainType, negate, signatureOf, snippet } from './util.ts';
 
@@ -130,6 +131,7 @@ export function extractTs(filePath: string, text: string, lang: string): FileFac
       if (screen) facts.screens.push(screen);
     }
   }
+  facts.symbols.push(...nodeServerRoutes(sf, text));
   return facts;
 }
 
