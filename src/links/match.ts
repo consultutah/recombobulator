@@ -18,7 +18,7 @@ export function matchHttp(route: string, call: string): { confidence: number; re
   if (!methodOk) return null;
   const rs = segs(r.path), cs = segs(c.path);
   const n = Math.min(rs.length, cs.length);
-  if (!n) return rs.length === cs.length ? { confidence: 0.5, reason: 'both are the root path' } : null;
+  if (!n) return null; // root paths say nothing about which server is meant
   let literals = 0;
   for (let i = 1; i <= n; i++) {
     const a = rs[rs.length - i]!, b = cs[cs.length - i]!;
@@ -39,6 +39,11 @@ const columns = (e: StoredEndpoint) => (e.meta?.columns as string[] | undefined)
 export function matchPair(from: StoredEndpoint, to: StoredEndpoint): LinkMatch | null {
   switch (from.kind) {
     case 'http': {
+      if (from.meta?.via === 'page') return null; // page routes only shadow the repo's own calls (store.servedLocally)
+      // An absolute URL to a dotted public host (api.anthropic.com) only links when the host names the provider repo.
+      const host = (to.meta?.host as string | null | undefined) ?? null;
+      const svc = from.repoUri.split('/').pop()!.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (host && host.includes('.') && !/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.)/.test(host) && !host.replace(/[^a-z0-9.]/g, '').split('.').some((l) => l === svc || (l.length > 3 && svc.includes(l)))) return null;
       const m = matchHttp(from.key, to.key);
       if (!m) return null;
       const viaSpec = from.meta?.via === 'openapi';

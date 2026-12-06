@@ -59,6 +59,11 @@ export function dataEndpoints(path: string, text: string, lang: string, facts: F
   }
   if (lang === 'c_sharp') for (const m of text.matchAll(/DbSet<(\w+)>\s+(\w+)/g)) add('uses', m[2]!, m.index!, 'EF Core DbSet', classMembers(facts, m[1]!));
   for (const m of text.matchAll(/\b(?:db\.collection|getCollection|\.collection)\(\s*["'](\w+)["']/g)) if (CODE.test(lang)) add('uses', m[1]!, m.index!, 'collection');
+  // DDL embedded in code (`db.exec("CREATE TABLE IF NOT EXISTS users (...)")`): the repo owns that table.
+  if (CODE.test(lang)) for (const m of text.matchAll(/\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:["`[]?\w+["`\]]?\.)?["`[]?\w+["`\]]?)\s*\(([^;`'"]{0,4000})/gi)) {
+    const cols = [...m[2]!.matchAll(/(?:^|,)\s*["`[]?(\w+)["`\]]?\s+[A-Za-z]/g)].map((c) => c[1]!).filter((c) => !/^(primary|foreign|unique|constraint|check|key|index)$/i.test(c));
+    add('provides', m[1]!, m.index!, 'CREATE TABLE in code', cols);
+  }
   // SQL in .sql files (non-DDL) and in string literals in code.
   const sqlSources: Array<{ s: string; at: number }> = [];
   if (lang === 'sql') sqlSources.push({ s: text, at: 0 });

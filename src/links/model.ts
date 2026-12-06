@@ -8,7 +8,9 @@ export const ROLES = ['provides', 'consumes', 'uses'] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Bump when an extractor changes, so stored endpoints are re-extracted on the next index. */
-export const LINKS_VERSION = 1;
+export const LINKS_VERSION = 3;
+/** Bump when a matcher (match.ts / store.ts rules) changes: links are recomputed from stored endpoints, no re-parse. */
+export const MATCH_VERSION = 3;
 
 export interface EndpointFact {
   kind: LinkKind;

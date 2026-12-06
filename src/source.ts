@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 // Full source for an entry or a file range, read from the bare clone at the indexed commit.
 import { type DB, get } from './db/db.ts';
 import { clonePath, showFile } from './git/source.ts';
@@ -20,7 +22,12 @@ export function getSource(db: DB, q: { key?: string; repo?: string; path?: strin
   if (!repoUri || !path) throw new Error('need key, or repo + path');
   const repo = get(db, "SELECT uri, owner, name, indexed_sha FROM repos WHERE uri = ? OR uri LIKE '%/' || ?", repoUri, repoUri);
   if (!repo?.indexed_sha) throw new Error(`repo not indexed: ${repoUri}`);
-  const text = showFile(clonePath({ owner: String(repo.owner), name: String(repo.name) }), String(repo.indexed_sha), path);
+  // The bare clone lives under REPOS_DIR. A local repo (file:// URI) can also be read in place when this process's
+  // REPOS_DIR differs from the one it was indexed with.
+  let dir = clonePath({ owner: String(repo.owner), name: String(repo.name) });
+  const uri = String(repo.uri);
+  if (!fs.existsSync(dir) && uri.startsWith('file://')) dir = fileURLToPath(uri);
+  const text = showFile(dir, String(repo.indexed_sha), path);
   const lines = text.split('\n');
   const s = Math.max(1, start ?? 1);
   const max = q.maxLines ?? 400;

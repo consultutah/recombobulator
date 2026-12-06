@@ -107,6 +107,12 @@ export function httpEndpoints(path: string, text: string, lang: string, facts: F
     out.push(httpEp(feign ? 'consumes' : 'provides', method === '*' || !METHODS.includes(method!) ? 'ANY' : method!, p, s.startLine, snippetOf(lines[s.startLine - 1] ?? s.signature), { via: feign ? 'feign client' : fw, handler: s.signature.split('→ ')[1]?.split(' (')[0] ?? null }));
     if (!feign) out.push({ kind: 'contract', role: 'consumes', key: `openapi:${method} ${p}`, line: s.startLine, snippet: snippetOf(lines[s.startLine - 1] ?? ''), meta: { via: 'implements' } });
   }
+  // Pages this repo serves itself (screen routes, Razor Pages by convention): never linked across repos, but they mark
+  // the repo's own calls to them (functional tests, same-origin fetches) as served locally.
+  const pageRoutes = facts.screens.map((x) => x.route).filter((r): r is string => !!r && r.startsWith('/'));
+  const razor = path.match(/(?:^|\/)(?:Areas\/(\w+)\/)?Pages\/(.+)\.cshtml$/);
+  if (razor && !/(^|\/)_/.test(razor[2]!)) pageRoutes.push(`/${razor[1] ? razor[1] + '/' : ''}${razor[2]!.replace(/(^|\/)Index$/, '')}`);
+  for (const r of new Set(pageRoutes)) { const p = normPath(r); if (p && p !== '/') out.push(httpEp('provides', 'ANY', p, 1, `page ${r}`, { via: 'page' })); }
   const next = path.match(/(?:^|\/)(?:src\/)?(?:pages\/api\/(.+?)(?:\/index)?\.(?:ts|js)x?|app\/api\/(.+?)\/route\.(?:ts|js))$/);
   if (next) {
     const p = normPath('/api/' + (next[1] ?? next[2]!));

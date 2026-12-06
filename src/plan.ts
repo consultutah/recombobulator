@@ -13,11 +13,14 @@ export interface ContextPack {
   code: Array<SearchHit & { source?: string }>;
   files: SearchHit[];
   screens: Array<{ key: string; repo: string; file: string; name: string; platform: string; framework: string; route: string | null; fields: Array<{ name: string; control: string; label: string | null; rules: string[] }> }>;
+  /** code in OTHER repos linked to the matched files (APIs they call or serve, shared tables, topics, contracts, packages) */
+  linked: Array<{ kind: string; confidence: number; reason: string; here: string; repo: string; file: string; line: number; key: string; source?: string }>;
   terms: Array<{ term: string; display: string; has_variation: boolean; summary: string; senses: Array<{ context: string; role: string; attributes: string[] }> }>;
   draftPlan: string | null;
   markdown: string;
 }
 
+const repoName = (u: string) => u.split("/").pop();
 const tokens = (s: string) => [...new Set(s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{3,}/g) ?? [])];
 
 export async function planBuild(db: DB, goal: string, opts: { llm?: Llm | null; limit?: number; withSource?: number } = {}): Promise<ContextPack> {
@@ -58,7 +61,28 @@ export async function planBuild(db: DB, goal: string, opts: { llm?: Llm | null; 
     senses: all(db, 'SELECT context, role, attributes FROM term_senses WHERE term = ?', String(t.term)).map((s) => ({ context: String(s.context), role: String(s.role), attributes: JSON.parse(String(s.attributes)) as string[] })),
   })).sort((a, b) => Number(b.has_variation) - Number(a.has_variation)).slice(0, 12);
 
-  const pack: ContextPack = { goal, repos, code, files, screens, terms, draftPlan: null, markdown: '' };
+  // Cross-repo links touching the matched files: the other side's code is part of what the new build must respect.
+  const touched = [...new Set([...hitFiles, ...screens.map((x) => `${x.repo}|${x.file}`)])].map((k) => k.split('|') as [string, string]);
+  const linkRows = touched.length ? all(db, `SELECT l.kind, l.confidence, l.reason, f.repo_uri fr, f.file_path ff, f.line fl, f.key fk, t.repo_uri tr, t.file_path tf, t.line tl, t.key tk
+    FROM links l JOIN link_endpoints f ON f.id = l.from_endpoint JOIN link_endpoints t ON t.id = l.to_endpoint
+    WHERE l.kind != 'copy' AND (f.repo_uri || '|' || f.file_path IN (SELECT value FROM json_each(?)) OR t.repo_uri || '|' || t.file_path IN (SELECT value FROM json_each(?)))
+    ORDER BY l.confidence DESC LIMIT 40`, JSON.stringify(touched.map((t) => t.join('|'))), JSON.stringify(touched.map((t) => t.join('|')))) : [];
+  const touchedSet = new Set(touched.map((t) => t.join('|')));
+  const seenOther = new Set<string>();
+  const linked: ContextPack['linked'] = [];
+  for (const r of linkRows) {
+    const mineIsFrom = touchedSet.has(`${r.fr}|${r.ff}`);
+    const other = mineIsFrom ? { repo: String(r.tr), file: String(r.tf), line: Number(r.tl), key: String(r.tk) } : { repo: String(r.fr), file: String(r.ff), line: Number(r.fl), key: String(r.fk) };
+    const k = `${other.repo}|${other.file}|${other.line}`;
+    if (seenOther.has(k) || !other.file) continue;
+    seenOther.add(k);
+    const entry = { kind: String(r.kind), confidence: Number(r.confidence), reason: String(r.reason), here: mineIsFrom ? `${repoName(String(r.fr))}/${r.ff}:${r.fl}` : `${repoName(String(r.tr))}/${r.tf}:${r.tl}`, ...other };
+    if (linked.length < (opts.withSource ?? 5)) { try { Object.assign(entry, { source: getSource(db, { repo: other.repo, path: other.file, startLine: Math.max(1, other.line - 6), maxLines: 30 }).text }); } catch { /* source unavailable */ } }
+    linked.push(entry);
+    if (linked.length >= 12) break;
+  }
+
+  const pack: ContextPack = { goal, repos, code, files, screens, linked, terms, draftPlan: null, markdown: '' };
   pack.markdown = render(pack);
   if (opts.llm) {
     const prompt = `You are a senior engineer planning a new build. Use the CONTEXT PACK (real code from the user's existing system) as ground truth: reuse what exists, name the exact files/symbols you reuse, and resolve any term whose meaning varies between parts of the system before designing the data model. Fill gaps with your own knowledge and say so.\nWrite a concise plan with sections: Approach, Reuse (file/symbol -> how), New pieces, Data model (incl. term decisions), Screens & fields (with show/hide/disable rules), Build steps, Risks.\n\nGOAL: ${goal}\n\nCONTEXT PACK:\n${pack.markdown.slice(0, 14000)}`;
@@ -69,13 +93,20 @@ export async function planBuild(db: DB, goal: string, opts: { llm?: Llm | null; 
 }
 
 function render(p: ContextPack): string {
-  const repoName = (u: string) => u.split('/').pop();
   const out: string[] = [`# Context pack: ${p.goal}`, '', 'Grounding from the indexed system. Reuse what fits; fill gaps with your own knowledge and say where you did.', ''];
   out.push('## Systems in the index', ...p.repos.map((r) => `- **${repoName(r.uri)}** (${r.uri}): ${r.purpose}`), '');
   out.push('## Most relevant existing code', '| # | repo | file:line | symbol | purpose | key |', '|---|---|---|---|---|---|');
   p.code.forEach((h, i) => out.push(`| ${i + 1} | ${repoName(h.repo_uri)} | ${h.file_path}:${h.start_line ?? ''} | ${[h.class_name, h.symbol_name].filter(Boolean).join('.')} | ${(h.purpose ?? '').replace(/\|/g, '/')} | \`${h.key}\` |`));
   out.push('');
   for (const [i, h] of p.code.entries()) if (h.source) out.push(`### ${i + 1}. ${[h.class_name, h.symbol_name].filter(Boolean).join('.')} — ${repoName(h.repo_uri)}/${h.file_path}`, '```', h.source, '```', '');
+  if (p.linked.length) {
+    out.push('## Linked code in other repos', 'Other repos call, serve, share or depend on the code above. Keep these contracts working, or change both sides together.', '');
+    for (const l of p.linked) {
+      out.push(`- **${l.kind}** ${l.key}: ${l.here} ↔ ${repoName(l.repo)}/${l.file}:${l.line} (${l.reason}, confidence ${l.confidence})`);
+      if (l.source) out.push('  ```', ...l.source.split('\n').map((x) => `  ${x}`), '  ```');
+    }
+    out.push('');
+  }
   if (p.files.length) out.push('## Relevant files', ...p.files.map((f) => `- ${repoName(f.repo_uri)}/${f.file_path}: ${f.purpose}`), '');
   if (p.screens.length) {
     out.push('## Screens to mirror or extend');

@@ -1,8 +1,8 @@
 // Endpoint storage and link resolution. Endpoints are replaced per file; links cascade with them.
 // resolveLinks() matches every unresolved endpoint against other repos' endpoints and is idempotent.
-import { all, type DB, nowIso } from '../db/db.ts';
-import { type EndpointFact, type LinkMatch, orient, type StoredEndpoint } from './model.ts';
-import { matchPair } from './match.ts';
+import { all, type DB, get, nowIso } from '../db/db.ts';
+import { type EndpointFact, type LinkMatch, MATCH_VERSION, orient, type StoredEndpoint } from './model.ts';
+import { matchHttp, matchPair } from './match.ts';
 
 /** Replace one file's endpoints (call inside the file's transaction). `symbolAt` maps a line to the enclosing entry key. */
 export function replaceEndpoints(db: DB, repoUri: string, filePath: string, eps: EndpointFact[], symbolAt: (line: number) => string | null = () => null): number {
@@ -32,8 +32,12 @@ const rowToEp = (r: Record<string, unknown>): StoredEndpoint => ({
 export interface ResolveStats { endpoints: number; candidates: number; links: number; ms: number }
 
 /** Match every unresolved endpoint (any repo) against endpoints of other repos sharing a bucket. */
-export function resolveLinks(db: DB): ResolveStats {
+export function resolveLinks(db: DB, opts: { all?: boolean } = {}): ResolveStats {
   const t0 = Date.now();
+  if (opts.all || String(get(db, "SELECT value FROM meta WHERE key = 'links_match_version'")?.value ?? '') !== String(MATCH_VERSION)) {
+    db.exec('DELETE FROM links; UPDATE link_endpoints SET resolved = 0;');
+    db.prepare("INSERT INTO meta(key, value) VALUES ('links_match_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(MATCH_VERSION));
+  }
   const pending = all(db, 'SELECT * FROM link_endpoints WHERE resolved = 0').map(rowToEp);
   const stats: ResolveStats = { endpoints: pending.length, candidates: 0, links: 0, ms: 0 };
   if (!pending.length) return stats;
@@ -42,6 +46,20 @@ export function resolveLinks(db: DB): ResolveStats {
   const ins = db.prepare('INSERT OR IGNORE INTO links(kind, from_endpoint, to_endpoint, from_repo, to_repo, confidence, reason, detail, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
   const done = db.prepare('UPDATE link_endpoints SET resolved = 1 WHERE id = ?');
   const now = nowIso();
+  // A consumer its own repo serves (its own route, its own table definition) resolves locally, not across repos.
+  const sameRepo = db.prepare(`SELECT e.key, e.role FROM link_buckets b JOIN link_endpoints e ON e.id = b.endpoint_id
+    WHERE b.bucket IN (SELECT bucket FROM link_buckets WHERE endpoint_id = ?) AND e.repo_uri = ? AND e.kind = ? AND e.role = 'provides'`);
+  const local = new Map<number, boolean>();
+  const servedLocally = (c: StoredEndpoint): boolean => {
+    if (c.role === 'provides' || (c.kind !== 'http' && c.kind !== 'data')) return false;
+    let v = local.get(c.id);
+    if (v === undefined) {
+      const rows = sameRepo.all(c.id, c.repoUri, c.kind) as Array<{ key: string }>;
+      v = c.kind === 'data' ? rows.some((r) => r.key === c.key) : rows.some((r) => (matchHttp(r.key, c.key)?.confidence ?? 0) >= 0.6);
+      local.set(c.id, v);
+    }
+    return v;
+  };
   db.exec('BEGIN');
   try {
     for (const e of pending) {
@@ -52,7 +70,7 @@ export function resolveLinks(db: DB): ResolveStats {
         seen.add(c.id);
         stats.candidates++;
         const pair = orient(e, c);
-        if (!pair) continue;
+        if (!pair || servedLocally(pair[1]) || (pair[0].role === 'uses' && servedLocally(pair[0]))) continue;
         const m: LinkMatch | null = matchPair(pair[0], pair[1]);
         if (!m) continue;
         const r2 = ins.run(m.kind, pair[0].id, pair[1].id, pair[0].repoUri, pair[1].repoUri, Math.round(m.confidence * 100) / 100, m.reason, m.detail ? JSON.stringify(m.detail) : null, now);

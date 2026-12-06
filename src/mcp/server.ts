@@ -16,6 +16,8 @@ import { llmFrom } from '../llm/client.ts';
 import { search } from '../search/search.ts';
 import { readOnlyQuery } from '../search/sql.ts';
 import { getSource } from '../source.ts';
+import { impactOf, linkCounts, listLinks, repoGraph, trace } from '../links/query.ts';
+import { LINK_KINDS } from '../links/model.ts';
 
 const text = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v, null, 2) }] });
 const fail = (e: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: (e as Error).message }] });
@@ -49,7 +51,7 @@ export function buildServer(): McpServer {
   const db = openDb();
   const ro = openDb(DB_PATH, { readOnly: true });
   const server = new McpServer({ name: APP_NAME, version: APP_VERSION }, {
-    instructions: `${APP_NAME} indexes every repo in a GitHub org: repos, files, classes, functions (each with a purpose), UI screens and their fields with show/hide/disable rules, and a domain ontology with meaning variations. Start with plan_build when the user wants to build something; use search_code + get_source to ground answers in real code; use ontology_lookup before naming domain concepts.`,
+    instructions: `${APP_NAME} indexes every repo in a GitHub org: repos, files, classes, functions (each with a purpose), UI screens and their fields with show/hide/disable rules, and a domain ontology with meaning variations, and cross-repo links (packages, HTTP calls to routes, contracts, gRPC, shared tables, messages, config, copied code). Use cross_repo_links / impact_of before changing anything another repo may depend on, and trace to follow a screen to its server and data. Start with plan_build when the user wants to build something; use search_code + get_source to ground answers in real code; use ontology_lookup before naming domain concepts.`,
   });
 
   server.registerTool('list_repos', { title: 'List indexed repos', description: 'All indexed repositories with purpose, last indexed commit and counts.', inputSchema: {} },
@@ -101,8 +103,26 @@ export function buildServer(): McpServer {
     inputSchema: { since: z.string().describe('ISO-8601, e.g. 2026-12-01T00:00:00Z'), repo: z.string().optional(), limit: z.number().int().max(1000).optional() },
   }, safe((a) => all(db, "SELECT indexed_at, repo_uri, file_path, class_name, symbol_name, kind, purpose, key FROM entries WHERE indexed_at >= ? AND (? IS NULL OR repo_uri = ? OR repo_uri LIKE '%/' || ?) ORDER BY indexed_at DESC LIMIT ?", a.since, a.repo ?? null, a.repo ?? null, a.repo ?? null, a.limit ?? 100)));
 
+  server.registerTool('cross_repo_links', {
+    title: 'Links between repos',
+    description: 'Edges between repos and between specific files/symbols in different repos: package dependencies and submodules, HTTP client calls matched to server routes, shared contracts (OpenAPI, protobuf/gRPC, GraphQL, JSON Schema), gRPC client/server, shared tables, message topics/queues, shared env vars and service names, and copied code. Each has evidence (file, line, snippet) on both sides and a confidence. view=graph gives repo-level edges; view=counts gives totals per kind.',
+    inputSchema: { repo: z.string().optional().describe('URI, owner/name or name; links where this repo is either side'), kind: z.enum(LINK_KINDS).optional(), min_confidence: z.number().min(0).max(1).optional(), view: z.enum(['links', 'graph', 'counts']).optional(), limit: z.number().int().max(2000).optional() },
+  }, safe((a) => a.view === 'graph' ? repoGraph(db, { kind: a.kind, minConfidence: a.min_confidence }) : a.view === 'counts' ? linkCounts(db) : listLinks(db, { repo: a.repo, kind: a.kind, minConfidence: a.min_confidence, limit: a.limit ?? 200 })));
+
+  server.registerTool('impact_of', {
+    title: 'What in other repos breaks if this changes',
+    description: 'Given a repo and a target (function/class/route handler name, entry key, file path, route like "GET /api/orders/:id", table, topic/queue, env var, package or service name), list every place in other repos linked to it, with direction, evidence, confidence and, for tables, the column differences and whether the ontology term varies.',
+    inputSchema: { repo: z.string(), target: z.string(), limit: z.number().int().max(1000).optional() },
+  }, safe((a) => impactOf(db, { repo: a.repo, target: a.target, limit: a.limit })));
+
+  server.registerTool('trace', {
+    title: 'Trace a flow from a UI screen',
+    description: 'Follow a screen (key, name, file or route) through the API calls in its file and the files it imports, to the matching server route and handler in another repo, then to the tables and messages that handler touches and the other repos on them.',
+    inputSchema: { screen: z.string(), repo: z.string().optional(), max_hops: z.number().int().min(1).max(5).optional() },
+  }, safe((a) => trace(db, { screen: a.screen, repo: a.repo, maxHops: a.max_hops })));
+
   server.registerTool('query_sql', {
-    title: 'Read-only SQL', description: 'Run one SELECT/WITH against the index. Tables: repos, entries, files, screens, fields, field_conditions, terms, term_senses, term_relations, runs. See resource rcb://schema.',
+    title: 'Read-only SQL', description: 'Run one SELECT/WITH against the index. Tables: repos, entries, files, screens, fields, field_conditions, terms, term_senses, term_relations, link_endpoints, link_buckets, links, runs. See resource rcb://schema.',
     inputSchema: { sql: z.string(), limit: z.number().int().max(5000).optional() },
   }, safe((a) => readOnlyQuery(ro, a.sql, a.limit ?? 200)));
 

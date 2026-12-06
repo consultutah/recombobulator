@@ -79,6 +79,35 @@ test('every link kind is found between the fixture repos, with file/line evidenc
   assert.deepEqual([...kinds].sort(), ['config', 'contract', 'copy', 'data', 'http', 'message', 'package', 'rpc']);
 });
 
+test('impact_of: a route, a table and a handler name reach the repos that depend on them', async () => {
+  const { impactOf } = await import('../src/links/query.ts');
+  const r = impactOf(db, { repo: 'shop-api', target: 'GET /api/orders/:id' });
+  assert.deepEqual([...new Set(r.affected.filter((a) => a.kind === 'http').map((a) => short(a.repo)))].sort(), ['billing', 'order-worker', 'shop-web']);
+  assert.ok(r.affected.some((a) => a.kind === 'contract' && short(a.repo) === 'acme-contracts' && a.direction === 'this depends on them'));
+  const t = impactOf(db, { repo: 'shop-api', target: 'orders' });
+  assert.ok(t.affected.some((a) => a.kind === 'data' && short(a.repo) === 'order-worker' && a.file === 'worker.py'));
+  const h = impactOf(db, { repo: 'shop-api', target: 'getOrder' });
+  assert.ok(h.affected.some((a) => short(a.repo) === 'order-worker'), 'route handler name resolves to its route');
+});
+
+test('trace: screen → API call → server route → handler → table and topic → other repos', async () => {
+  const { trace } = await import('../src/links/query.ts');
+  const t = trace(db, { screen: 'Checkout', repo: 'shop-web' });
+  assert.ok(t.files_scanned.includes('src/api.ts'), 'follows the import of ../api');
+  const kinds = t.steps.map((x) => `${x.kind} ${short(x.repo)}`);
+  assert.ok(kinds.includes('http shop-api'), t.text);
+  assert.ok(t.steps.some((x) => x.kind === 'handler' && x.at === 'src/orders.ts'), t.text);
+  assert.ok(t.steps.some((x) => x.kind === 'data' && x.what.includes('table:order')), t.text);
+  assert.ok(t.steps.some((x) => x.kind === 'message' && short(x.repo) === 'order-worker'), t.text);
+});
+
+test('plan_build pulls in linked code from other repos', async () => {
+  const { planBuild } = await import('../src/plan.ts');
+  const p = await planBuild(db, 'order checkout listOrders createOrder', { limit: 6 });
+  assert.ok(p.linked.length > 0, 'linked section present');
+  assert.match(p.markdown, /## Linked code in other repos/);
+});
+
 test('env endpoints store names only, never values', () => {
   const rows = all(db, "SELECT snippet FROM link_endpoints WHERE kind = 'config' AND key LIKE 'env:%' AND repo_uri LIKE '%/infra'");
   assert.ok(rows.some((r) => r.snippet === 'STRIPE_SECRET_KEY='));
@@ -113,4 +142,16 @@ test('incremental: deleting a file removes its links; a links_version bump re-ex
   const s = await indexRepo(db, repoFromSpec(dirs['order-worker']!));
   assert.equal(s.relinked, true);
   assert.equal(links().length, n);
+});
+
+test('DDL in code strings makes the repo own the table; root paths never match; page routes stay local', async () => {
+  const { dataEndpoints } = await import('../src/links/extract-data.ts');
+  const facts = { symbols: [], screens: [] } as unknown as Parameters<typeof dataEndpoints>[3];
+  const eps = dataEndpoints('src/lib/db.ts', 'db.exec(`\n  CREATE TABLE IF NOT EXISTS users (\n    id TEXT PRIMARY KEY,\n    email TEXT NOT NULL\n  )`);\nconst r = db.prepare("SELECT * FROM users WHERE id = ?");', 'typescript', facts);
+  const prov = eps.find((e) => e.role === 'provides');
+  assert.equal(prov?.key, 'table:user');
+  assert.equal(prov?.line, 2);
+  assert.deepEqual((prov?.meta as { columns: string[] }).columns, ['id', 'email']);
+  assert.ok(eps.some((e) => e.role === 'uses' && e.key === 'table:user'));
+  assert.equal(matchHttp('GET /', 'GET /'), null);
 });

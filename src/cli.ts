@@ -20,6 +20,11 @@ const HELP = `${APP_NAME} — index a GitHub org into SQLite and serve it visual
   rcb search "<query>" [--mode hybrid|keyword|semantic] [--kind function] [--limit 10]
   rcb plan "<what you want to build>" [--provider ...]
   rcb status
+  rcb links [--repo R] [--kind http] [--min 0.6] [--limit N] [--graph | --counts] [--json]   cross-repo links with evidence
+  rcb links --rebuild [--repo R]          re-extract link endpoints (all files) and re-resolve links
+  rcb links --resolve                     recompute all links from stored endpoints (no re-parse)
+  rcb impact <repo> "<target>"            what in other repos depends on a symbol, route, table, topic, env var or package
+  rcb trace "<screen>" [--repo R]         screen → API calls → server route/handler → tables/messages → other repos
   rcb sql "<SELECT ...>"
   rcb ui [--port ${DEFAULT_UI_PORT}]
   rcb mcp [--http PORT]                   stdio by default
@@ -37,7 +42,7 @@ export async function main(argv: string[]): Promise<void> {
     options: {
       repo: { type: 'string' }, repos: { type: 'string' }, rev: { type: 'string' }, full: { type: 'boolean' }, limit: { type: 'string' },
       'include-forks': { type: 'boolean' }, provider: { type: 'string' }, concurrency: { type: 'string' }, include: { type: 'string' }, kinds: { type: 'string' }, model: { type: 'string' },
-      mode: { type: 'string' }, kind: { type: 'string' }, port: { type: 'string' }, http: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      mode: { type: 'string' }, kind: { type: 'string' }, port: { type: 'string' }, http: { type: 'string' }, json: { type: 'boolean' }, min: { type: 'string' }, graph: { type: 'boolean' }, counts: { type: 'boolean' }, rebuild: { type: 'boolean' }, resolve: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   loadEnvLocal();
@@ -66,7 +71,7 @@ export async function main(argv: string[]): Promise<void> {
         try {
           const s = await indexRepo(db, r, { rev: o.rev, full: o.full, include, log: (m) => process.stderr.write(m + '\n') });
           results.push(s);
-          process.stderr.write(`  ${s.mode} ${s.from?.slice(0, 7) ?? '∅'}→${s.to.slice(0, 7)}  parsed ${s.filesParsed} unchanged ${s.filesUnchanged} deleted ${s.filesDeleted} failed ${s.filesFailed} | entries +${s.entriesAdded} ~${s.entriesChanged} =${s.entriesUnchanged} -${s.entriesRemoved} | screens ${s.screens} fields ${s.fields} | ${s.ms} ms\n`);
+          process.stderr.write(`  ${s.mode} ${s.from?.slice(0, 7) ?? '∅'}→${s.to.slice(0, 7)}  parsed ${s.filesParsed} unchanged ${s.filesUnchanged} deleted ${s.filesDeleted} failed ${s.filesFailed} | entries +${s.entriesAdded} ~${s.entriesChanged} =${s.entriesUnchanged} -${s.entriesRemoved} | screens ${s.screens} fields ${s.fields} | links: ${s.endpoints} endpoints${s.relinked ? ' (relinked)' : ''}, +${s.linksAdded} links in ${s.linksMs} ms | ${s.ms} ms\n`);
           const sk = SKIP_REASONS.filter((k) => s.skipped[k]).map((k) => `${k} ${s.skipped[k]}`);
           if (sk.length || s.blobsFetched) process.stderr.write(`  skipped: ${sk.join(', ') || 'none'}${s.blobsFetched ? ` | fetched ${s.blobsFetched} large blob(s)` : ''} | largest file ${(s.largestFileBytes / 1024).toFixed(0)} KB  (see: rcb sql "SELECT reason, path FROM skipped_files")\n`);
           if (s.mode === 'incremental' && s.changedFiles.length) process.stderr.write(`  changed: ${s.changedFiles.slice(0, 20).join(', ')}${s.changedFiles.length > 20 ? ' …' : ''}\n`);
@@ -129,6 +134,36 @@ export async function main(argv: string[]): Promise<void> {
       console.log(JSON.stringify({ db: DB_PATH, counts, byKind, bySource, variations: Number(get(db, 'SELECT count(*) n FROM terms WHERE has_variation = 1')?.n), repos }, null, 2));
       break;
     }
+    case 'links': {
+      const q = await import('./links/query.ts');
+      const db = openDb();
+      if (o.rebuild) {
+        const where = o.repo ? q.resolveRepo(db, o.repo) : null;
+        db.prepare('UPDATE repos SET links_version = NULL WHERE ? IS NULL OR uri = ?').run(where, where);
+        console.log(`links_version cleared for ${where ?? 'all repos'}; re-extracting now (same as rcb update)`);
+        return main(['update', ...(where ? ['--repo', where] : [])]);
+      }
+      if (o.resolve) { const { resolveLinks } = await import('./links/store.ts'); console.log(JSON.stringify(resolveLinks(db, { all: true }))); break; }
+      if (o.counts) { const c = q.linkCounts(db); if (o.json) return void console.log(JSON.stringify(c, null, 2)); console.table(c.links); console.table(c.endpoints); break; }
+      if (o.graph) { const g = q.repoGraph(db, { kind: o.kind, minConfidence: o.min ? Number(o.min) : 0 }); if (o.json) return void console.log(JSON.stringify(g, null, 2)); console.table(g.edges.map((e) => ({ from: shortRepo(e.from), to: shortRepo(e.to), kind: e.kind, links: e.links, max_conf: e.maxConfidence, keys: e.keys.slice(0, 4).join(' ') }))); break; }
+      const rows = q.listLinks(db, { repo: o.repo, kind: o.kind, minConfidence: o.min ? Number(o.min) : 0, limit: limit ?? 200 });
+      if (o.json) return void console.log(JSON.stringify(rows, null, 2));
+      for (const r of rows) console.log(`${r.kind.padEnd(8)} ${r.confidence.toFixed(2)}  ${shortRepo(r.from.repo)}:${r.from.file}${r.from.line ? ':' + r.from.line : ''}  →  ${shortRepo(r.to.repo)}:${r.to.file}:${r.to.line}\n         ${r.from.key}  (${r.reason})\n         ${r.to.snippet}`);
+      console.log(`${rows.length} link(s)`);
+      break;
+    }
+    case 'impact': {
+      const { impactOf } = await import('./links/query.ts');
+      if (rest.length < 2) throw new Error('usage: rcb impact <repo> "<target>"');
+      console.log(JSON.stringify(impactOf(openDb(), { repo: rest[0]!, target: rest.slice(1).join(' '), limit }), null, 2));
+      break;
+    }
+    case 'trace': {
+      const { trace } = await import('./links/query.ts');
+      const t = trace(openDb(), { screen: rest.join(' '), repo: o.repo });
+      console.log(o.json ? JSON.stringify(t, null, 2) : t.text);
+      break;
+    }
     case 'sql': {
       const { readOnlyQuery } = await import('./search/sql.ts');
       console.table(readOnlyQuery(openDb(DB_PATH, { readOnly: true }), rest.join(' '), limit ?? 200));
@@ -174,3 +209,5 @@ function withUsage(llm: Llm | null): Llm | null {
   if (llm) process.once('beforeExit', () => { if (llm.usage().calls || llm.usage().cached) process.stderr.write(formatUsage(llm.usage()) + '\n'); });
   return llm;
 }
+
+const shortRepo = (u: string) => u.replace(/^https:\/\/github\.com\//, '').replace(/^file:\/\/.*\/([^/]+\/[^/]+)$/, '$1');
