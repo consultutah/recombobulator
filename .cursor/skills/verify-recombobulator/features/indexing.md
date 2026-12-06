@@ -4,7 +4,7 @@ Indexes every repo in a GitHub org or user (`rcb index <owner>`) or one repo (`-
 
 ## Sub-features
 - Owner listing via `gh repo list` when signed in (private repos), else the public REST API. Forks and archived repos are skipped unless `--include-forks`.
-- Languages: TS/JS/JSX/TSX (TypeScript compiler API); Swift, Python, Go, Java, Kotlin, C#, Rust, PHP, Lua (tree-sitter); HTML/Vue; Ruby and GDScript (line regex); SQL `CREATE TABLE` as class rows; other text files as file rows.
+- Languages: TS/JS/JSX/TSX (TypeScript compiler API); Ruby, Python, C#, Java (tree-sitter, bundled modern runtime) plus Swift, Go, Kotlin, Rust, PHP, Lua; framework routes (Express/Fastify/NestJS, Rails, Django/Flask/FastAPI, Spring, ASP.NET) as `flavor='route'` rows; GDScript (line regex); SQL `CREATE TABLE` as class rows; other text files as file rows. Coverage table: README.
 - Purposes: docstring, then GitHub description / README, then a names-based heuristic. `rcb summarize --provider …` upgrades rows to LLM-written purposes.
 
 ## How to get to it (user POV)
